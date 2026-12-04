@@ -16,6 +16,15 @@ from .providers import PROVIDERS
 
 DEFAULT_CHAT_PATH = "/v2/chat/completions"
 DEFAULT_MODELS_PATH = "/v3/config"
+MASK = "********"
+_SECRET_MARKERS = ("authorization", "api-key", "apikey", "token", "secret", "cookie")
+
+
+def _masked_headers(headers: dict[str, str]) -> dict[str, str]:
+    return {
+        key: MASK if any(marker in key.lower() for marker in _SECRET_MARKERS) else value
+        for key, value in headers.items()
+    }
 
 
 @dataclass
@@ -66,21 +75,39 @@ class Config:
         headers.setdefault("Accept", "application/json")
         return headers
 
+    def to_dict(self, mask_secrets: bool = False) -> dict:
+        headers = _masked_headers(self.headers) if mask_secrets else dict(self.headers)
+        return {
+            "provider": self.provider,
+            "base_url": self.base_url,
+            "headers": headers,
+            "chat_path": self.chat_path,
+            "models_path": self.models_path,
+            "timeout": self.timeout,
+            "host": self.host,
+            "port": self.port,
+            "proxy": self.proxy,
+            "trust_env_proxy": self.trust_env_proxy,
+        }
 
-def load_config(path: str | None = None) -> Config:
-    """从 JSON 文件加载配置，环境变量优先于文件。"""
-    config_path = Path(path or os.environ.get("UNIFY_CONFIG", "config.json"))
-    data: dict = {}
-    if config_path.exists():
-        try:
-            data = json.loads(config_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError) as exc:
-            raise GatewayError(500, f"无法读取配置文件 {config_path}: {exc}", "invalid_config") from exc
-        require(isinstance(data, dict), "配置文件根节点必须是 JSON 对象", 500, "invalid_config")
+
+def save_config(path: str | Path, data: dict) -> None:
+    """原子写入配置文件。"""
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_name(target.name + ".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(target)
+
+
+def config_from_data(data: dict, *, apply_env: bool = True) -> Config:
+    """由字典构造配置；apply_env=False 忽略环境变量，用于管理界面提交。"""
+    require(isinstance(data, dict), "配置必须是 JSON 对象", 400, "invalid_config")
 
     def pick(env: str, key: str, default=None):
-        value = os.environ.get(env)
-        return value if value is not None else data.get(key, default)
+        if apply_env and env in os.environ:
+            return os.environ[env]
+        return data.get(key, default)
 
     provider = pick("UNIFY_PROVIDER", "provider")
     preset = PROVIDERS.get(provider) if provider else None
@@ -127,3 +154,16 @@ def load_config(path: str | None = None) -> Config:
         proxy=pick("UNIFY_PROXY", "proxy"),
         trust_env_proxy=trust_env_raw,
     )
+
+
+def load_config(path: str | None = None) -> Config:
+    """从 JSON 文件加载配置，环境变量优先于文件。"""
+    config_path = Path(path or os.environ.get("UNIFY_CONFIG", "config.json"))
+    data: dict = {}
+    if config_path.exists():
+        try:
+            data = json.loads(config_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise GatewayError(500, f"无法读取配置文件 {config_path}: {exc}", "invalid_config") from exc
+        require(isinstance(data, dict), "配置文件根节点必须是 JSON 对象", 500, "invalid_config")
+    return config_from_data(data)

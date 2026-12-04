@@ -25,7 +25,7 @@ def main() -> None:
     if args.port:
         config.port = args.port
 
-    web.run_app(create_app(config), host=config.host, port=config.port)
+    web.run_app(create_app(config, args.config), host=config.host, port=config.port)
 
 
 if __name__ == "__main__":

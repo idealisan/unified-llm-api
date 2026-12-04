@@ -46,23 +46,24 @@
 
 ## 快速开始
 
+**macOS / Linux 一键启动**（自动创建 venv、安装依赖并启动）：
+
 ```bash
-# 创建虚拟环境
+./start.sh
+# 可透传参数：./start.sh --host 0.0.0.0 --port 8000
+# 也可指定配置：./start.sh --config /path/to/config.json
+```
+
+手动启动：
+
+```bash
 python3 -m venv .venv
-source .venv/bin/activate          # Windows: .venv\Scripts\activate
-
-# 安装依赖
+source .venv/bin/activate
 pip install -r requirements.txt
-
-# 准备配置
-cp config.example.json config.json
-# 编辑 config.json，填入你自己的 token 与代理设置
-
-# 启动网关
 python -m unify_llm_api
 ```
 
-默认监听 `127.0.0.1:8000`（与 vLLM OpenAI 兼容服务默认端口一致，方便兼容测试）。
+默认监听 `127.0.0.1:8000`（与 vLLM OpenAI 兼容服务默认端口一致，方便兼容测试）。启动后打开 **http://127.0.0.1:8000/ui/** 即可用网页管理配置，无需手写 `config.json`。
 
 对外接口对齐 vLLM 的 OpenAI 兼容模式：`/v1/chat/completions`、`/v1/models`、`/v1/models/{id}`。客户端选择 vLLM / OpenAI 兼容模式并指向本网关即可。
 
@@ -106,6 +107,26 @@ python -m unify_llm_api
 ```bash
 python -m unify_llm_api --host 0.0.0.0 --port 8000 --config config.json
 ```
+
+## Web 管理界面
+
+打开 `http://127.0.0.1:8000/ui/`，可以在浏览器里编辑提供商预设、上游地址、接口路径、自定义请求头、HTTP 代理等，**保存后立即生效**（无需重启）。
+
+- 敏感请求头（Authorization / token / api-key 等）读取时显示为 `********`，不修改就保留原值。
+- 「测试上游连接」按钮会用当前表单配置请求模型列表接口，返回发现的模型数量。
+- 「查看当前模型」按钮展示 `/v1/models` 的结果。
+- 修改 `host` / `port` 会保存到配置文件，但需要重启网关才生效。
+
+管理 API：
+
+| 接口 | 说明 |
+| --- | --- |
+| `GET /ui/`、`GET /ui` | 管理页面 |
+| `GET /api/config` | 读取当前配置（敏感字段已脱敏） |
+| `POST /api/config` | 保存配置并热重载上游连接 |
+| `POST /api/test` | 测试给定配置能否连通上游（空 body 表示用当前配置） |
+
+> 管理界面仅监听本机（默认 `127.0.0.1`），没有额外的登录鉴权。请勿把网关直接暴露到公网，也不要在不受信任的网络环境中使用。
 
 ## 调用示例
 
@@ -157,22 +178,25 @@ curl http://127.0.0.1:8000/v1/models
 
 ```
 unify-llm-api/
+├── start.sh                 # Mac/Linux 一键启动脚本
 ├── config.example.json      # 配置示例
 ├── requirements.txt
 ├── unify_llm_api/
 │   ├── __main__.py          # 命令行入口
-│   ├── config.py            # 配置加载
+│   ├── config.py            # 配置加载与保存
 │   ├── errors.py            # 错误类型
 │   ├── upstream.py          # 上游请求转发
 │   ├── protocol.py          # 消息格式与流式协议转换
 │   ├── catalog.py           # 模型列表转换
 │   ├── server.py            # HTTP 路由
+│   ├── admin.py             # Web 管理界面与配置 API
 │   └── providers/           # 内置提供商预设
 │       └── tencent_cnb.py   # 腾讯云原生构建 CNB API
 └── tests/
     ├── test_conversion.py   # 格式转换单元测试
     ├── test_gateway.py      # 端到端测试（模拟上游）
-    └── test_config.py       # 配置与 provider 预设测试
+    ├── test_config.py       # 配置与 provider 预设测试
+    └── test_admin.py        # 管理界面与配置 API 测试
 ```
 
 ## 测试
@@ -194,6 +218,9 @@ python -m unittest discover -s tests -v
 - [x] 单元测试与端到端测试
 - [x] 腾讯云原生构建（CNB）API 预设模块
 - [x] 真实上游 API 联调验证（经 HTTP 代理）
+- [x] 对齐 vLLM 兼容模式（默认端口 8000、模型卡格式）
+- [x] Mac/Linux 一键启动脚本 `start.sh`
+- [x] Web 管理界面与配置热重载
 - [ ] OpenAI Responses API 适配
 - [ ] Anthropic Messages API 适配
 - [ ] 其他模型提供商适配

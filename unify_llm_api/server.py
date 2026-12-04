@@ -5,6 +5,8 @@ from __future__ import annotations
 import copy
 import json
 import logging
+import os
+from pathlib import Path
 
 from aiohttp import web
 
@@ -35,8 +37,9 @@ def as_gateway_error(exc: Exception) -> GatewayError:
 
 
 class Gateway:
-    def __init__(self, config: Config):
+    def __init__(self, config: Config, config_path: Path | None = None):
         self.config = config
+        self.config_path = config_path
         self.upstream = Upstream(config)
 
     async def start(self, _app: web.Application) -> None:
@@ -44,6 +47,13 @@ class Gateway:
 
     async def close(self, _app: web.Application) -> None:
         await self.upstream.close()
+
+    async def reload(self, config: Config) -> None:
+        """不重启进程地替换上游配置。"""
+        await self.upstream.close()
+        self.config = config
+        self.upstream = Upstream(config)
+        await self.upstream.start()
 
     async def health(self, _req: web.Request) -> web.Response:
         return jresponse({
@@ -117,9 +127,10 @@ class Gateway:
         return stream
 
 
-def create_app(config: Config | None = None) -> web.Application:
-    config = config or load_config()
-    gateway = Gateway(config)
+def create_app(config: Config | None = None, config_path: str | None = None) -> web.Application:
+    config_path = config_path or os.environ.get("UNIFY_CONFIG", "config.json")
+    config = config or load_config(config_path)
+    gateway = Gateway(config, Path(config_path))
 
     @web.middleware
     async def errors(req: web.Request, handler):
@@ -136,6 +147,10 @@ def create_app(config: Config | None = None) -> web.Application:
     app.router.add_post("/v1/chat/completions", gateway.chat_completions)
     app.router.add_get("/v1/models", gateway.models)
     app.router.add_get("/v1/models/{model_id}", gateway.model)
+
+    from .admin import register_admin
+    register_admin(app, gateway)
+
     app.on_startup.append(gateway.start)
     app.on_cleanup.append(gateway.close)
     return app
