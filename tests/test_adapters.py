@@ -1,0 +1,96 @@
+"""适配器抽象与注册表测试。"""
+
+from __future__ import annotations
+
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
+
+from unify_llm_api.config import Config
+from unify_llm_api.errors import GatewayError
+from unify_llm_api.providers import (ADAPTERS, GenericAdapter, ProviderAdapter,
+                                     TencentCnbAdapter, get_adapter)
+from unify_llm_api.server import create_app
+
+
+class TestAdapters(unittest.TestCase):
+    def test_abstract_class_cannot_be_instantiated(self):
+        with self.assertRaises(TypeError):
+            ProviderAdapter()
+
+    def test_registry_resolution(self):
+        self.assertIsInstance(get_adapter("tencent_cnb"), TencentCnbAdapter)
+        self.assertIsInstance(get_adapter(None), GenericAdapter)
+        with self.assertRaises(GatewayError):
+            get_adapter("not_registered")
+
+    def test_preset_is_isolated(self):
+        config = get_adapter("tencent_cnb").default_config()
+        config["headers"]["X-Agent-Intent"] = "changed"
+        fresh = get_adapter("tencent_cnb").default_config()
+        self.assertEqual(fresh["headers"]["X-Agent-Intent"], "craft")
+
+    def test_default_hooks_delegate_to_generic_protocol(self):
+        adapter = get_adapter("tencent_cnb")
+        body = adapter.prepare_request({
+            "model": "m", "messages": [{"role": "user", "content": "hi"}],
+        })
+        self.assertTrue(body["stream"])
+        chunk = adapter.normalize_chunk({
+            "choices": [{"index": 0, "delta": {"content": "x"}, "finish_reason": None}],
+        }, {})
+        self.assertEqual(chunk["object"], "chat.completion.chunk")
+
+
+class MarkerAdapter(ProviderAdapter):
+    """用于验证网关确实走适配器的钩子。"""
+
+    name = "marker"
+
+    def default_config(self) -> dict:
+        return {}
+
+    def to_openai_models(self, product: dict) -> dict:
+        return {"object": "list", "data": [{"id": "from-adapter", "object": "model"}]}
+
+
+async def models_upstream(_req: web.Request) -> web.Response:
+    return web.json_response({"models": [{"id": "raw"}]})
+
+
+class TestGatewayUsesAdapter(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        upstream = web.Application()
+        upstream.router.add_get("/v3/config", models_upstream)
+        self.upstream = TestClient(TestServer(upstream))
+        await self.upstream.start_server()
+
+        patcher = patch.dict(ADAPTERS, {MarkerAdapter.name: MarkerAdapter()})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        config = Config(base_url=str(self.upstream.make_url("")),
+                        provider="marker", models_path="/v3/config")
+        db_path = str(Path(self.tmp.name) / "providers.db")
+        self.client = TestClient(TestServer(create_app(config, db_path)))
+        await self.client.start_server()
+
+    async def asyncTearDown(self) -> None:
+        await self.client.close()
+        await self.upstream.close()
+
+    async def test_gateway_uses_adapter_model_conversion(self) -> None:
+        resp = await self.client.get("/v1/models")
+        self.assertEqual(resp.status, 200)
+        data = await resp.json()
+        self.assertEqual(data["data"][0]["id"], "from-adapter")
+
+
+if __name__ == "__main__":
+    unittest.main()

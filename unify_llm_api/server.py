@@ -10,10 +10,11 @@ import os
 from aiohttp import web
 
 from . import __version__
-from .catalog import find_model, to_openai_models
+from .catalog import find_model
 from .config import Config, load_stored_config
 from .errors import GatewayError, require
-from .protocol import Accumulator, iter_chunks, prepare, validate_chat
+from .protocol import Accumulator, iter_chunks, validate_chat
+from .providers import get_adapter
 from .storage import DEFAULT_DB_PATH, ConfigStore
 from .upstream import Upstream
 
@@ -39,6 +40,7 @@ def as_gateway_error(exc: Exception) -> GatewayError:
 class Gateway:
     def __init__(self, config: Config, store: ConfigStore | None = None):
         self.config = config
+        self.adapter = get_adapter(config.provider)
         self.store = store
         active = store.active() if store is not None else None
         self.active_id = active["id"] if active else None
@@ -54,6 +56,7 @@ class Gateway:
         """不重启进程地替换上游配置。"""
         await self.upstream.close()
         self.config = config
+        self.adapter = get_adapter(config.provider)
         self.upstream = Upstream(config)
         await self.upstream.start()
 
@@ -70,7 +73,7 @@ class Gateway:
 
     async def models(self, _req: web.Request) -> web.Response:
         product = await self.upstream.get_json(self.config.models_path)
-        return jresponse(to_openai_models(product))
+        return jresponse(self.adapter.to_openai_models(product))
 
     async def model(self, req: web.Request) -> web.Response:
         model_id = req.match_info["model_id"]
@@ -86,7 +89,7 @@ class Gateway:
             raise GatewayError(400, "请求体不是合法 JSON", "invalid_json") from exc
 
         chat = validate_chat(copy.deepcopy(raw))
-        upstream_body = prepare(chat)
+        upstream_body = self.adapter.prepare_request(chat)
         response_model = chat["model"]
         upstream_response = await self.upstream.post_stream(self.config.chat_path, upstream_body)
 
@@ -94,7 +97,7 @@ class Gateway:
             if chat.get("stream"):
                 return await self._stream(req, upstream_response, response_model, chat, raw)
             accumulator = Accumulator(response_model)
-            async for chunk in iter_chunks(upstream_response):
+            async for chunk in iter_chunks(upstream_response, self.adapter.normalize_chunk):
                 chunk["model"] = response_model
                 accumulator.add(chunk)
             return jresponse(accumulator.finish())
@@ -116,7 +119,7 @@ class Gateway:
             await stream.write(("data: " + data + "\n\n").encode())
 
         try:
-            async for chunk in iter_chunks(upstream_response):
+            async for chunk in iter_chunks(upstream_response, self.adapter.normalize_chunk):
                 chunk["model"] = model
                 if chunk.get("choices") or (include_usage and chunk.get("usage")):
                     await emit(chunk)

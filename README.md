@@ -10,7 +10,20 @@
 - 上游 API 的地址和请求 header 完全由用户提供，网关原样透传。
 - 不实现登录、OAuth、令牌刷新、账号管理等逻辑——这类适配过于复杂，也不是本项目的目标。
 
-第一个适配目标是腾讯云原生构建（CNB）的 AI IDE API，其固定配置封装在 `unify_llm_api/providers/tencent_cnb.py` 模块中（消息格式参考 `yxxawa/workbuddy_to_api`）。后续可扩展到其他提供商。
+第一个适配目标是腾讯云原生构建（CNB）的 AI IDE API，作为适配器实现（`unify_llm_api/providers/tencent_cnb.py`，消息格式参考 `yxxawa/workbuddy_to_api`）。后续可扩展到其他提供商。
+
+## 适配器架构
+
+网关只依赖 `unify_llm_api/providers/base.py` 中的抽象基类 `ProviderAdapter`，不感知具体上游。新增适配器只需继承它、实现 `default_config()`，并按需覆盖三个转换钩子：
+
+| 方法 | 作用 | 默认实现 |
+| --- | --- | --- |
+| `default_config()` | **抽象**：返回该 provider 的预设（base_url / 接口路径 / 固定 header） | 无 |
+| `prepare_request(body)` | OpenAI 请求体 → 上游请求体 | 通用规范化 |
+| `normalize_chunk(chunk, seen)` | 上游响应块 → OpenAI chunk | 通用规整 |
+| `to_openai_models(product)` | 上游模型配置 → OpenAI `/v1/models` | 通用转换 |
+
+实现后在 `unify_llm_api/providers/__init__.py` 的 `ADAPTERS` 注册表中登记即可。配置里用 `provider` 选择适配器；未指定时走 `GenericAdapter`（通用模式，需要自行提供 base_url）。
 
 ## 功能范围
 
@@ -207,14 +220,17 @@ unify-llm-api/
 │   ├── server.py            # HTTP 路由
 │   ├── admin.py             # Web 管理界面与配置 API
 │   ├── storage.py           # SQLite 两列配置存储
-│   └── providers/           # 内置提供商预设
-│       └── tencent_cnb.py   # 腾讯云原生构建 CNB API
+│   └── providers/           # 提供商适配器
+│       ├── base.py          # ProviderAdapter 抽象基类
+│       ├── tencent_cnb.py   # 腾讯云原生构建 CNB 适配器
+│       └── __init__.py      # 适配器注册表
 └── tests/
     ├── test_conversion.py   # 格式转换单元测试
     ├── test_gateway.py      # 端到端测试（模拟上游）
     ├── test_config.py       # 配置与 provider 预设测试
     ├── test_admin.py        # 管理界面与配置 API 测试
-    └── test_storage.py      # SQLite 存储测试
+    ├── test_storage.py      # SQLite 存储测试
+    └── test_adapters.py     # 适配器抽象与注册表测试
 ```
 
 ## 测试
@@ -240,6 +256,7 @@ python -m unittest discover -s tests -v
 - [x] Mac/Linux 一键启动脚本 `start.sh`
 - [x] Web 管理界面与配置热重载
 - [x] SQLite 配置持久化（两列表、按 provider 行级更新）
+- [x] ProviderAdapter 抽象基类与适配器注册表
 - [ ] OpenAI Responses API 适配
 - [ ] Anthropic Messages API 适配
 - [ ] 其他模型提供商适配

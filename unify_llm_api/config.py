@@ -12,7 +12,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from .errors import GatewayError, require
-from .providers import PROVIDERS
+from .providers import get_adapter
 from .storage import DEFAULT_DB_PATH, ConfigStore, ensure_store
 
 DEFAULT_CHAT_PATH = "/v2/chat/completions"
@@ -111,9 +111,7 @@ def config_from_data(data: dict, *, apply_env: bool = True) -> Config:
         return data.get(key, default)
 
     provider = pick("UNIFY_PROVIDER", "provider")
-    preset = PROVIDERS.get(provider) if provider else None
-    require(provider is None or preset is not None,
-            f"未知提供商: {provider}（可选: {', '.join(PROVIDERS)}）", 500, "invalid_config")
+    preset = get_adapter(provider).default_config()
 
     headers_raw = pick("UNIFY_HEADERS", "headers", {})
     if isinstance(headers_raw, str):

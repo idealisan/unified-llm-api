@@ -6,7 +6,6 @@ import json
 
 from aiohttp import web
 
-from .catalog import to_openai_models
 from .config import MASK, Config, config_from_data
 from .errors import GatewayError, require
 from .providers import PROVIDERS
@@ -346,7 +345,7 @@ def register_admin(app: web.Application, gateway) -> None:
         await upstream.start()
         try:
             product = await upstream.get_json(config.models_path)
-            ids = [m["id"] for m in to_openai_models(product)["data"]]
+            ids = [m["id"] for m in gateway.adapter.to_openai_models(product)["data"]]
             return _json({"ok": True, "models": len(ids), "ids": ids})
         except Exception as exc:
             return _json({"ok": False, "error": str(exc)})

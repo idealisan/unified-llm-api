@@ -216,9 +216,13 @@ def normalize_chunk(chunk: dict, seen: dict) -> dict:
     return chunk
 
 
-async def iter_chunks(response) -> AsyncIterator[dict]:
-    """读取上游响应并产出规整后的数据块。"""
+async def iter_chunks(response, normalize=None) -> AsyncIterator[dict]:
+    """读取上游响应并产出规整后的数据块。
+
+    normalize 为可选钩子 ``(chunk, seen) -> chunk``；适配器可传入自己的实现。
+    """
     seen: dict = {}
+    normalized = normalize or normalize_chunk
     content_type = response.headers.get("Content-Type", "")
     if "text/event-stream" in content_type:
         done = False
@@ -233,7 +237,7 @@ async def iter_chunks(response) -> AsyncIterator[dict]:
             require(isinstance(chunk, dict), "SSE 数据必须是 JSON 对象", 502, "invalid_sse_json")
             if event == "error" or chunk.get("error"):
                 raise GatewayError(502, "上游流式响应返回错误", "upstream_error")
-            yield normalize_chunk(chunk, seen)
+            yield normalized(chunk, seen)
         require(done, "上游流提前关闭", 502, "incomplete_stream")
     else:
         require("json" in content_type, "上游响应既不是 JSON 也不是 SSE", 502, "invalid_content_type")
@@ -248,7 +252,7 @@ async def iter_chunks(response) -> AsyncIterator[dict]:
             choice["delta"] = choice.pop("message", {})
             for index, call in enumerate(choice["delta"].get("tool_calls") or []):
                 call["index"] = index
-        yield normalize_chunk(chunk, seen)
+        yield normalized(chunk, seen)
 
 
 class Accumulator:
