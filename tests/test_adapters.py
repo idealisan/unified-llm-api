@@ -13,8 +13,9 @@ from aiohttp.test_utils import TestClient, TestServer
 from unify_llm_api.config import Config
 from unify_llm_api.errors import GatewayError
 from unify_llm_api.providers import (ADAPTERS, GenericAdapter, ProviderAdapter,
-                                     TencentCnbAdapter, get_adapter)
+                                     TencentCnbAdapter, WorkBuddyAdapter, get_adapter)
 from unify_llm_api.server import create_app
+from unify_llm_api.upstream import Upstream
 
 
 class TestAdapters(unittest.TestCase):
@@ -27,6 +28,26 @@ class TestAdapters(unittest.TestCase):
         self.assertIsInstance(get_adapter(None), GenericAdapter)
         with self.assertRaises(GatewayError):
             get_adapter("not_registered")
+
+    def test_workbuddy_adapter(self):
+        adapter = get_adapter("workbuddy")
+        self.assertIsInstance(adapter, WorkBuddyAdapter)
+        config = adapter.default_config()
+        self.assertEqual(config["base_url"], "https://www.workbuddy.cn")
+        self.assertEqual(config["headers"]["X-IDE-Type"], "WorkBuddy")
+        self.assertEqual(adapter.request_headers("https://www.workbuddy.ai"),
+                         {"X-Domain": "www.workbuddy.ai"})
+
+    def test_dynamic_header_can_be_overridden_by_user(self):
+        adapter = get_adapter("workbuddy")
+        config = Config(base_url="https://www.workbuddy.cn",
+                        headers={"X-Domain": "custom.example"})
+        headers = Upstream(config, adapter)._headers()
+        self.assertEqual(headers["X-Domain"], "custom.example")
+
+        config = Config(base_url="https://www.workbuddy.cn")
+        self.assertEqual(Upstream(config, adapter)._headers()["X-Domain"],
+                         "www.workbuddy.cn")
 
     def test_preset_is_isolated(self):
         config = get_adapter("tencent_cnb").default_config()

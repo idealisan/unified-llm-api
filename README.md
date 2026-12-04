@@ -25,6 +25,13 @@
 
 实现后在 `unify_llm_api/providers/__init__.py` 的 `ADAPTERS` 注册表中登记即可。配置里用 `provider` 选择适配器；未指定时走 `GenericAdapter`（通用模式，需要自行提供 base_url）。
 
+内置适配器：
+
+- `tencent_cnb`：腾讯云原生构建（CNB）AI IDE API。
+- `workbuddy`：腾讯 WorkBuddy / CodeBuddy 官方 API。除 IDE 风格 header 外，还会按 `base_url` 动态生成 `X-Domain`（用户配置中的同名 header 优先）。国际站可把 `base_url` 改为 `https://www.workbuddy.ai` 并覆盖相应 IDE header。
+
+两者都只做格式转换：accessToken 由用户自行放进本地配置的 `Authorization` header，网关不处理登录、授权码轮询或令牌刷新。
+
 ## 功能范围
 
 | 对外接口 | 说明 | 上游接口（默认） |
@@ -223,6 +230,7 @@ unify-llm-api/
 │   └── providers/           # 提供商适配器
 │       ├── base.py          # ProviderAdapter 抽象基类
 │       ├── tencent_cnb.py   # 腾讯云原生构建 CNB 适配器
+│       ├── workbuddy.py     # 腾讯 WorkBuddy 官方适配器
 │       └── __init__.py      # 适配器注册表
 └── tests/
     ├── test_conversion.py   # 格式转换单元测试
@@ -257,6 +265,7 @@ python -m unittest discover -s tests -v
 - [x] Web 管理界面与配置热重载
 - [x] SQLite 配置持久化（两列表、按 provider 行级更新）
 - [x] ProviderAdapter 抽象基类与适配器注册表
+- [x] WorkBuddy 官方 API 适配器（含动态 X-Domain）
 - [ ] OpenAI Responses API 适配
 - [ ] Anthropic Messages API 适配
 - [ ] 其他模型提供商适配

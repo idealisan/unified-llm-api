@@ -44,7 +44,7 @@ class Gateway:
         self.store = store
         active = store.active() if store is not None else None
         self.active_id = active["id"] if active else None
-        self.upstream = Upstream(config)
+        self.upstream = Upstream(config, self.adapter)
 
     async def start(self, _app: web.Application) -> None:
         await self.upstream.start()
@@ -57,7 +57,7 @@ class Gateway:
         await self.upstream.close()
         self.config = config
         self.adapter = get_adapter(config.provider)
-        self.upstream = Upstream(config)
+        self.upstream = Upstream(config, self.adapter)
         await self.upstream.start()
 
     async def health(self, _req: web.Request) -> web.Response:

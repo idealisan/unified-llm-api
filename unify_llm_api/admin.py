@@ -341,7 +341,7 @@ def register_admin(app: web.Application, gateway) -> None:
             config = config_from_data(_restore_masks(body, gateway.config), apply_env=False)
         else:
             config = gateway.config
-        upstream = Upstream(config)
+        upstream = Upstream(config, gateway.adapter)
         await upstream.start()
         try:
             product = await upstream.get_json(config.models_path)

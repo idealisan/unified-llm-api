@@ -12,8 +12,9 @@ from .errors import GatewayError, require
 
 
 class Upstream:
-    def __init__(self, config: Config):
+    def __init__(self, config: Config, adapter=None):
         self.config = config
+        self.adapter = adapter
         self.session: ClientSession | None = None
 
     async def start(self) -> None:
@@ -33,13 +34,21 @@ class Upstream:
         require(self.session is not None, "网关尚未启动", 500, "internal_error")
         return self.session
 
+    def _headers(self) -> dict[str, str]:
+        headers = self.config.upstream_headers()
+        if self.adapter is not None:
+            # 用户本地配置的同名 header 优先于适配器动态生成的值。
+            for key, value in self.adapter.request_headers(self.config.base_url).items():
+                headers.setdefault(key, value)
+        return headers
+
     async def post_stream(self, path: str, body: dict) -> Any:
         """发起流式 POST，返回原始响应（由调用方读取）。"""
         try:
             response = await self._session().post(
                 self.config.url(path),
                 json=body,
-                headers=self.config.upstream_headers(),
+                headers=self._headers(),
                 allow_redirects=False,
             )
         except TimeoutError as exc:
@@ -55,7 +64,7 @@ class Upstream:
         try:
             async with self._session().get(
                 self.config.url(path),
-                headers=self.config.upstream_headers(),
+                headers=self._headers(),
                 allow_redirects=False,
             ) as response:
                 if not 200 <= response.status < 300:

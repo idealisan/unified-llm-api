@@ -50,6 +50,13 @@ class ProviderAdapter(ABC):
 
         return to_openai_models(product)
 
+    def request_headers(self, base_url: str) -> dict:
+        """按当前上游地址动态生成的额外 header（如按域名填 X-Domain）。
+
+        用户本地配置中的同名 header 优先；默认返回空字典。
+        """
+        return {}
+
     def describe(self) -> dict[str, Any]:
         """给管理界面展示的简要信息。"""
         config = self.default_config()
