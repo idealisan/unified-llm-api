@@ -62,7 +62,9 @@ cp config.example.json config.json
 python -m unify_llm_api
 ```
 
-默认监听 `127.0.0.1:11434`（与 Ollama 默认端口一致，方便兼容测试）。
+默认监听 `127.0.0.1:8000`（与 vLLM OpenAI 兼容服务默认端口一致，方便兼容测试）。
+
+对外接口对齐 vLLM 的 OpenAI 兼容模式：`/v1/chat/completions`、`/v1/models`、`/v1/models/{id}`。客户端选择 vLLM / OpenAI 兼容模式并指向本网关即可。
 
 ## 配置
 
@@ -78,7 +80,7 @@ python -m unify_llm_api
   "trust_env_proxy": false,
   "timeout": 120,
   "host": "127.0.0.1",
-  "port": 11434
+  "port": 8000
 }
 ```
 
@@ -86,7 +88,7 @@ python -m unify_llm_api
 - `headers`：**自定义请求头**，按需填写，同名项会覆盖预设值。若上游不使用标准 Bearer Token，可在这里放任意鉴权头（如 `X-Api-Key`）。网关不做任何鉴权处理。
 - `base_url` / `chat_path` / `models_path`：通用模式下手动指定上游地址与接口路径。
 - `timeout`：上游请求超时（秒）。
-- `host` / `port`：网关监听地址，默认 `11434`。
+- `host` / `port`：网关监听地址，默认 `8000`。
 
 ### 通过 HTTP 代理访问上游
 
@@ -102,27 +104,27 @@ python -m unify_llm_api
 命令行也可覆盖监听地址：
 
 ```bash
-python -m unify_llm_api --host 0.0.0.0 --port 11434 --config config.json
+python -m unify_llm_api --host 0.0.0.0 --port 8000 --config config.json
 ```
 
 ## 调用示例
 
 ```bash
 # 对话（非流式）
-curl http://127.0.0.1:11434/v1/chat/completions \
+curl http://127.0.0.1:8000/v1/chat/completions \
   -H "Content-Type: application/json" \
   -d '{"model":"<模型ID>","messages":[{"role":"user","content":"你好"}]}'
 
 # 对话（流式）
-curl http://127.0.0.1:11434/v1/chat/completions \
+curl http://127.0.0.1:8000/v1/chat/completions \
   -H "Content-Type: application/json" \
   -d '{"model":"<模型ID>","messages":[{"role":"user","content":"你好"}],"stream":true}'
 
 # 模型列表
-curl http://127.0.0.1:11434/v1/models
+curl http://127.0.0.1:8000/v1/models
 ```
 
-任何 OpenAI SDK 只需把 `base_url` 指向 `http://127.0.0.1:11434/v1` 即可接入。
+任何 OpenAI SDK 只需把 `base_url` 指向 `http://127.0.0.1:8000/v1` 即可接入。
 
 ## 项目结构
 

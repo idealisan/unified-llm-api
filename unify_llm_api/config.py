@@ -27,7 +27,7 @@ class Config:
     models_path: str = DEFAULT_MODELS_PATH
     timeout: float = 120.0
     host: str = "127.0.0.1"
-    port: int = 11434
+    port: int = 8000
     proxy: str | None = None
     trust_env_proxy: bool = False
 
@@ -103,7 +103,7 @@ def load_config(path: str | None = None) -> Config:
             500, "invalid_config")
 
     try:
-        port = int(pick("UNIFY_PORT", "port", 11434))
+        port = int(pick("UNIFY_PORT", "port", 8000))
         timeout = float(pick("UNIFY_TIMEOUT", "timeout", 120))
     except (TypeError, ValueError) as exc:
         raise GatewayError(500, f"port/timeout 配置无效: {exc}", "invalid_config") from exc

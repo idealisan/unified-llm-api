@@ -33,7 +33,7 @@ class TestConfig(unittest.TestCase):
             }), encoding="utf-8")
             config = load_config(str(path))
         self.assertEqual(config.base_url, "https://api.cnb.cool/finalappstore/BigDays/-/ai-ide")
-        self.assertEqual(config.port, 11434)
+        self.assertEqual(config.port, 8000)
         self.assertEqual(config.headers["X-Agent-Intent"], "craft")
         self.assertEqual(config.headers["X-Product"], "SaaS")
         self.assertEqual(config.headers["Authorization"], "Bearer x")
