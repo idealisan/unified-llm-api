@@ -10,6 +10,9 @@ __pycache__/
 config.json
 .env
 
+# SQLite 配置库（含用户凭据，不入库）
+*.db
+
 # 编辑器 / 系统
 .DS_Store
 .idea/

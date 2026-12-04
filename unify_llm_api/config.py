@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 
 from .errors import GatewayError, require
 from .providers import PROVIDERS
+from .storage import DEFAULT_DB_PATH, ConfigStore, ensure_store
 
 DEFAULT_CHAT_PATH = "/v2/chat/completions"
 DEFAULT_MODELS_PATH = "/v3/config"
@@ -167,3 +168,14 @@ def load_config(path: str | None = None) -> Config:
             raise GatewayError(500, f"无法读取配置文件 {config_path}: {exc}", "invalid_config") from exc
         require(isinstance(data, dict), "配置文件根节点必须是 JSON 对象", 500, "invalid_config")
     return config_from_data(data)
+
+
+def load_stored_config(db_path: str | None = None, legacy_path: str | None = None) -> Config:
+    """从 SQLite 读取激活的 provider 配置（首次运行从 config.json 迁移）。"""
+    store = ensure_store(
+        ConfigStore(db_path or os.environ.get("UNIFY_CONFIG_DB", DEFAULT_DB_PATH)),
+        legacy_path or os.environ.get("UNIFY_CONFIG", "config.json"),
+    )
+    item = store.active()
+    require(item is not None, "没有可用的 provider 配置，请通过 /ui/ 添加", 500, "invalid_config")
+    return config_from_data(item["config"], apply_env=True)

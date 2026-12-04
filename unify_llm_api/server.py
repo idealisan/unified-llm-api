@@ -6,15 +6,15 @@ import copy
 import json
 import logging
 import os
-from pathlib import Path
 
 from aiohttp import web
 
 from . import __version__
 from .catalog import find_model, to_openai_models
-from .config import Config, load_config
+from .config import Config, load_stored_config
 from .errors import GatewayError, require
 from .protocol import Accumulator, iter_chunks, prepare, validate_chat
+from .storage import DEFAULT_DB_PATH, ConfigStore
 from .upstream import Upstream
 
 logger = logging.getLogger("unify_llm_api")
@@ -37,9 +37,11 @@ def as_gateway_error(exc: Exception) -> GatewayError:
 
 
 class Gateway:
-    def __init__(self, config: Config, config_path: Path | None = None):
+    def __init__(self, config: Config, store: ConfigStore | None = None):
         self.config = config
-        self.config_path = config_path
+        self.store = store
+        active = store.active() if store is not None else None
+        self.active_id = active["id"] if active else None
         self.upstream = Upstream(config)
 
     async def start(self, _app: web.Application) -> None:
@@ -127,10 +129,13 @@ class Gateway:
         return stream
 
 
-def create_app(config: Config | None = None, config_path: str | None = None) -> web.Application:
-    config_path = config_path or os.environ.get("UNIFY_CONFIG", "config.json")
-    config = config or load_config(config_path)
-    gateway = Gateway(config, Path(config_path))
+def create_app(config: Config | None = None, db_path: str | None = None) -> web.Application:
+    db_path = db_path or os.environ.get("UNIFY_CONFIG_DB", DEFAULT_DB_PATH)
+    store = ConfigStore(db_path)
+    store.initialize()
+    if config is None:
+        config = load_stored_config(db_path)
+    gateway = Gateway(config, store)
 
     @web.middleware
     async def errors(req: web.Request, handler):

@@ -27,4 +27,7 @@ if ! "$PY" -c "import aiohttp" >/dev/null 2>&1; then
 fi
 
 echo "==> 启动网关（管理界面: http://127.0.0.1:8000/ui/）"
-exec "$PY" -m unify_llm_api --config "$ROOT_DIR/config.json" "$@"
+exec "$PY" -m unify_llm_api \
+  --db "$ROOT_DIR/providers_configuration.db" \
+  --config "$ROOT_DIR/config.json" \
+  "$@"

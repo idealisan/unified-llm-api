@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import tempfile
 import unittest
+from pathlib import Path
 
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
@@ -51,12 +53,15 @@ class TestGateway(unittest.IsolatedAsyncioTestCase):
             base_url=str(self.upstream.make_url("")),
             headers={"X-Custom-Auth": "secret"},
         )
-        self.gateway = TestClient(TestServer(create_app(config)))
+        self.tmp = tempfile.TemporaryDirectory()
+        db_path = str(Path(self.tmp.name) / "providers.db")
+        self.gateway = TestClient(TestServer(create_app(config, db_path)))
         await self.gateway.start_server()
 
     async def asyncTearDown(self) -> None:
         await self.gateway.close()
         await self.upstream.close()
+        self.tmp.cleanup()
 
     async def test_health(self) -> None:
         resp = await self.gateway.get("/health")

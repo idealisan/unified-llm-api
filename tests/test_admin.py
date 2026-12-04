@@ -12,6 +12,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from unify_llm_api.config import MASK, Config, load_config
 from unify_llm_api.server import create_app
+from unify_llm_api.storage import ConfigStore
 
 
 async def models_upstream(_req: web.Request) -> web.Response:
@@ -35,7 +36,11 @@ class TestAdmin(unittest.IsolatedAsyncioTestCase):
             "headers": {"Authorization": "Bearer original"},
         }), encoding="utf-8")
         config = load_config(str(self.config_path))
-        self.client = TestClient(TestServer(create_app(config, str(self.config_path))))
+        self.db_path = Path(self.tmp.name) / "providers.db"
+        self.store = ConfigStore(self.db_path)
+        self.store.initialize()
+        self.store.upsert({**config.to_dict(), "active": True})
+        self.client = TestClient(TestServer(create_app(config, str(self.db_path))))
         await self.client.start_server()
 
     async def asyncTearDown(self) -> None:
@@ -67,9 +72,9 @@ class TestAdmin(unittest.IsolatedAsyncioTestCase):
         })
         data = await resp.json()
         self.assertTrue(data["ok"])
-        saved = json.loads(self.config_path.read_text(encoding="utf-8"))
-        self.assertEqual(saved["headers"]["Authorization"], "Bearer updated")
-        self.assertEqual(load_config(str(self.config_path)).headers["Authorization"], "Bearer updated")
+        rows = self.store.all()
+        self.assertEqual(len(rows), 1)  # 保存只更新原行，不新增
+        self.assertEqual(rows[0]["config"]["headers"]["Authorization"], "Bearer updated")
 
     async def test_masked_value_keeps_original(self) -> None:
         resp = await self.client.post("/api/config", json={
@@ -78,7 +83,34 @@ class TestAdmin(unittest.IsolatedAsyncioTestCase):
             "models_path": "/v3/config",
         })
         self.assertTrue((await resp.json())["ok"])
-        self.assertEqual(load_config(str(self.config_path)).headers["Authorization"], "Bearer original")
+        self.assertEqual(self.store.all()[0]["config"]["headers"]["Authorization"], "Bearer original")
+
+    async def test_provider_list_add_activate_delete(self) -> None:
+        resp = await self.client.post("/api/providers", json={
+            "base_url": str(self.upstream.make_url("")),
+            "models_path": "/v3/config",
+            "headers": {"Authorization": "Bearer second"},
+        })
+        data = await resp.json()
+        self.assertTrue(data["ok"])
+        self.assertEqual(len(data["saved"]), 2)
+        new_id = next(item["id"] for item in data["saved"] if not item["active"])
+
+        resp = await self.client.post(f"/api/providers/{new_id}/activate")
+        data = await resp.json()
+        self.assertTrue(data["ok"])
+        active = next(row["config"] for row in self.store.all() if row["config"].get("active"))
+        self.assertEqual(active["headers"]["Authorization"], "Bearer second")
+
+        resp = await self.client.delete(f"/api/providers/{new_id}")
+        self.assertEqual(resp.status, 400)  # 当前激活的不能删除
+
+        old_id = next(item["id"] for item in data["saved"] if item["id"] != new_id)
+        resp = await self.client.delete(f"/api/providers/{old_id}")
+        self.assertTrue((await resp.json())["ok"])
+        self.assertEqual(len(self.store.all()), 1)
+        resp = await self.client.delete(f"/api/providers/{new_id}")
+        self.assertEqual(resp.status, 400)  # 至少保留一条
 
     async def test_connection_test(self) -> None:
         resp = await self.client.post("/api/test", json={})

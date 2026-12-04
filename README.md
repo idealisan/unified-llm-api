@@ -69,7 +69,19 @@ python -m unify_llm_api
 
 ## 配置
 
-配置从 `config.json` 读取，也可通过环境变量覆盖（环境变量优先）：
+配置持久化在**当前目录**的 `providers_configuration.db`（SQLite），不再每次全量重写配置文件。首次启动会自动把旧的 `config.json` 迁移为数据库里第一条激活配置；之后以数据库为准。环境变量仍可覆盖配置值。
+
+每个 provider 的配置存为数据库里的一行 JSON，表只有两列（`id` 序号、`data` JSON 字符串）：
+
+```
+configs
+  id   INTEGER PRIMARY KEY AUTOINCREMENT
+  data TEXT NOT NULL      -- 单个 provider 的完整配置 JSON
+```
+
+保存修改只 `UPDATE` 对应的那一行，不会触动其他 provider，也没有全文件读写的延迟。数据结构完全由 JSON 决定，SQLite 不参与建模。数据库路径可用 `--db` 或 `UNIFY_CONFIG_DB` 覆盖。
+
+配置字段示例：
 
 ```json
 {
@@ -100,12 +112,12 @@ python -m unify_llm_api
 
 代理只作用于网关发往上游的请求，不影响客户端访问网关本身。
 
-环境变量：`UNIFY_CONFIG`、`UNIFY_PROVIDER`、`UNIFY_BASE_URL`、`UNIFY_HEADERS`（JSON 字符串）、`UNIFY_CHAT_PATH`、`UNIFY_MODELS_PATH`、`UNIFY_TIMEOUT`、`UNIFY_HOST`、`UNIFY_PORT`、`UNIFY_PROXY`、`UNIFY_TRUST_ENV_PROXY`。
+环境变量：`UNIFY_CONFIG_DB`、`UNIFY_CONFIG`（旧配置迁移路径）、`UNIFY_PROVIDER`、`UNIFY_BASE_URL`、`UNIFY_HEADERS`（JSON 字符串）、`UNIFY_CHAT_PATH`、`UNIFY_MODELS_PATH`、`UNIFY_TIMEOUT`、`UNIFY_HOST`、`UNIFY_PORT`、`UNIFY_PROXY`、`UNIFY_TRUST_ENV_PROXY`。
 
-命令行也可覆盖监听地址：
+命令行也可覆盖监听地址和数据库路径：
 
 ```bash
-python -m unify_llm_api --host 0.0.0.0 --port 8000 --config config.json
+python -m unify_llm_api --host 0.0.0.0 --port 8000 --db providers_configuration.db --config config.json
 ```
 
 ## Web 管理界面
@@ -115,7 +127,8 @@ python -m unify_llm_api --host 0.0.0.0 --port 8000 --config config.json
 - 敏感请求头（Authorization / token / api-key 等）读取时显示为 `********`，不修改就保留原值。
 - 「测试上游连接」按钮会用当前表单配置请求模型列表接口，返回发现的模型数量。
 - 「查看当前模型」按钮展示 `/v1/models` 的结果。
-- 修改 `host` / `port` 会保存到配置文件，但需要重启网关才生效。
+- 「已保存的配置」列表展示数据库中的所有 provider：可「以当前表单新增一条配置」、激活或删除某条。激活会立即切换上游连接；保存修改只更新当前那一行，不影响其他配置。
+- 修改 `host` / `port` 会保存到数据库，但需要重启网关才生效。
 
 管理 API：
 
@@ -123,8 +136,11 @@ python -m unify_llm_api --host 0.0.0.0 --port 8000 --config config.json
 | --- | --- |
 | `GET /ui/`、`GET /ui` | 管理页面 |
 | `GET /api/config` | 读取当前配置（敏感字段已脱敏） |
-| `POST /api/config` | 保存配置并热重载上游连接 |
+| `POST /api/config` | 只更新当前 provider 所在行，并热重载上游连接 |
 | `POST /api/test` | 测试给定配置能否连通上游（空 body 表示用当前配置） |
+| `POST /api/providers` | 新增一条 provider 配置（新行） |
+| `POST /api/providers/{id}/activate` | 激活指定配置并热重载 |
+| `DELETE /api/providers/{id}` | 删除指定配置（不能删当前激活或最后一条） |
 
 > 管理界面仅监听本机（默认 `127.0.0.1`），没有额外的登录鉴权。请勿把网关直接暴露到公网，也不要在不受信任的网络环境中使用。
 
@@ -190,13 +206,15 @@ unify-llm-api/
 │   ├── catalog.py           # 模型列表转换
 │   ├── server.py            # HTTP 路由
 │   ├── admin.py             # Web 管理界面与配置 API
+│   ├── storage.py           # SQLite 两列配置存储
 │   └── providers/           # 内置提供商预设
 │       └── tencent_cnb.py   # 腾讯云原生构建 CNB API
 └── tests/
     ├── test_conversion.py   # 格式转换单元测试
     ├── test_gateway.py      # 端到端测试（模拟上游）
     ├── test_config.py       # 配置与 provider 预设测试
-    └── test_admin.py        # 管理界面与配置 API 测试
+    ├── test_admin.py        # 管理界面与配置 API 测试
+    └── test_storage.py      # SQLite 存储测试
 ```
 
 ## 测试
@@ -221,6 +239,7 @@ python -m unittest discover -s tests -v
 - [x] 对齐 vLLM 兼容模式（默认端口 8000、模型卡格式）
 - [x] Mac/Linux 一键启动脚本 `start.sh`
 - [x] Web 管理界面与配置热重载
+- [x] SQLite 配置持久化（两列表、按 provider 行级更新）
 - [ ] OpenAI Responses API 适配
 - [ ] Anthropic Messages API 适配
 - [ ] 其他模型提供商适配

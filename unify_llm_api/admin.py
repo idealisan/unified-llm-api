@@ -7,7 +7,7 @@ import json
 from aiohttp import web
 
 from .catalog import to_openai_models
-from .config import MASK, Config, config_from_data, save_config
+from .config import MASK, Config, config_from_data
 from .errors import GatewayError, require
 from .providers import PROVIDERS
 from .upstream import Upstream
@@ -93,6 +93,15 @@ PAGE = r"""<!DOCTYPE html>
   </div>
 
   <div class="card">
+    <label>已保存的配置（SQLite 列表）</label>
+    <div id="saved-list" class="hint">载入中…</div>
+    <div class="actions" style="margin-top:10px">
+      <button class="btn" onclick="addProvider()">+ 以当前表单新增一条配置</button>
+    </div>
+    <div class="hint">每条配置独立存为数据库里的一行 JSON；保存修改只更新当前行。</div>
+  </div>
+
+  <div class="card">
     <label>自定义请求头（鉴权、IDE 头等）</label>
     <table>
       <thead><tr><th style="width:32%">名称</th><th>值</th><th style="width:36px"></th></tr></thead>
@@ -140,6 +149,45 @@ function renderHeaders(headers) {
   $('headers-body').innerHTML = '';
   Object.entries(headers).forEach(([k,v]) => addHeaderRow(k, v));
 }
+function renderSaved(saved) {
+  const el = $('saved-list');
+  el.innerHTML = '';
+  if (!saved || !saved.length) { el.textContent = '暂无配置'; return; }
+  saved.forEach(s => {
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;align-items:center;gap:10px;padding:6px 0;border-bottom:1px solid var(--line);';
+    const name = document.createElement('span');
+    name.style.flex = '1';
+    name.textContent = '#' + s.id + '  ' + s.provider + (s.active ? '  （当前）' : '');
+    row.appendChild(name);
+    if (!s.active) {
+      const act = document.createElement('button'); act.className='btn'; act.textContent='激活';
+      act.onclick = () => activateProvider(s.id); row.appendChild(act);
+      const del = document.createElement('button'); del.className='btn'; del.textContent='删除';
+      del.onclick = () => deleteProvider(s.id); row.appendChild(del);
+    }
+    el.appendChild(row);
+  });
+}
+async function addProvider() {
+  const r = await fetch('/api/providers', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(collect())});
+  const d = await r.json();
+  msg(d.ok ? '已新增配置' : '新增失败', d.ok ? 'ok' : 'err');
+  renderSaved(d.saved || []);
+}
+async function activateProvider(id) {
+  const r = await fetch('/api/providers/' + id + '/activate', {method:'POST'});
+  const d = await r.json();
+  if (d.ok) { msg('已切换配置', 'ok'); await load(); await loadModels(); }
+  else msg('切换失败: ' + (d.error && d.error.message || ''), 'err');
+}
+async function deleteProvider(id) {
+  if (!confirm('确认删除这条配置？')) return;
+  const r = await fetch('/api/providers/' + id, {method:'DELETE'});
+  const d = await r.json();
+  if (d.ok) { msg('已删除', 'ok'); renderSaved(d.saved || []); }
+  else msg('删除失败: ' + (d.error && d.error.message || ''), 'err');
+}
 function collect() {
   const headers = {};
   document.querySelectorAll('#headers-body tr').forEach(tr => {
@@ -176,7 +224,8 @@ async function load() {
     $('host').value = d.host || '127.0.0.1';
     $('port').value = d.port || 8000;
     renderHeaders(d.headers || {});
-    msg('配置文件: ' + d.config_path, '');
+    renderSaved(d.saved || []);
+    msg('数据库: ' + d.config_path, '');
   } catch (e) { msg('读取配置失败: ' + e, 'err'); }
 }
 async function save() {
@@ -184,7 +233,8 @@ async function save() {
     const r = await fetch('/api/config', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(collect())});
     const d = await r.json();
     if (d.ok) {
-      msg('已保存并生效' + (d.restart_required ? '；host/port 变更需重启网关' : ''), 'ok');
+      msg('已保存并生效（仅更新当前配置行）' + (d.restart_required ? '；host/port 变更需重启网关' : ''), 'ok');
+      renderSaved(d.saved || []);
       await load();
     } else msg('保存失败: ' + (d.error && d.error.message || '未知错误'), 'err');
   } catch (e) { msg('保存失败: ' + e, 'err'); }
@@ -231,6 +281,19 @@ def _restore_masks(body: dict, current: Config) -> dict:
     return result
 
 
+def _saved_list(gateway) -> list[dict]:
+    if gateway.store is None:
+        return []
+    return [
+        {
+            "id": row["id"],
+            "provider": row["config"].get("provider") or "custom",
+            "active": bool(row["config"].get("active")),
+        }
+        for row in gateway.store.all()
+    ]
+
+
 def register_admin(app: web.Application, gateway) -> None:
     async def ui(_req: web.Request) -> web.Response:
         return web.Response(text=PAGE, content_type="text/html", charset="utf-8")
@@ -245,7 +308,9 @@ def register_admin(app: web.Application, gateway) -> None:
             }
             for name, preset in PROVIDERS.items()
         }
-        data["config_path"] = str(gateway.config_path or "config.json")
+        data["config_path"] = str(gateway.store.path) if gateway.store else "config.json"
+        data["active_id"] = gateway.active_id
+        data["saved"] = _saved_list(gateway)
         return _json(data)
 
     async def post_config(req: web.Request) -> web.Response:
@@ -256,12 +321,15 @@ def register_admin(app: web.Application, gateway) -> None:
         require(isinstance(body, dict), "请求体必须是 JSON 对象")
         config = config_from_data(_restore_masks(body, gateway.config), apply_env=False)
         old = gateway.config
-        if gateway.config_path is not None:
-            save_config(gateway.config_path, config.to_dict())
+        if gateway.store is not None:
+            payload = config.to_dict()
+            payload["active"] = True
+            gateway.active_id = gateway.store.upsert(payload, gateway.active_id)
         await gateway.reload(config)
         return _json({
             "ok": True,
             "config": config.to_dict(mask_secrets=True),
+            "saved": _saved_list(gateway),
             "restart_required": (config.host, config.port) != (old.host, old.port),
         })
 
@@ -285,8 +353,52 @@ def register_admin(app: web.Application, gateway) -> None:
         finally:
             await upstream.close()
 
+    async def add_provider(req: web.Request) -> web.Response:
+        require(gateway.store is not None, "未启用数据库存储", 500, "store_unavailable")
+        try:
+            body = await req.json()
+        except (ValueError, UnicodeError) as exc:
+            raise GatewayError(400, "请求体不是合法 JSON", "invalid_json") from exc
+        config = config_from_data(_restore_masks(body, gateway.config), apply_env=False)
+        payload = config.to_dict()
+        payload["active"] = False
+        gateway.store.upsert(payload)
+        return _json({"ok": True, "saved": _saved_list(gateway)})
+
+    async def activate_provider(req: web.Request) -> web.Response:
+        require(gateway.store is not None, "未启用数据库存储", 500, "store_unavailable")
+        try:
+            row_id = int(req.match_info["id"])
+        except ValueError as exc:
+            raise GatewayError(400, "配置 id 无效", "invalid_id") from exc
+        rows = gateway.store.all()
+        row = next((item for item in rows if item["id"] == row_id), None)
+        require(row is not None, "配置行不存在", 404, "config_not_found")
+        gateway.store.set_active(row_id)
+        config = config_from_data(row["config"], apply_env=False)
+        await gateway.reload(config)
+        gateway.active_id = row_id
+        return _json({"ok": True, "config": config.to_dict(mask_secrets=True),
+                      "saved": _saved_list(gateway)})
+
+    async def delete_provider(req: web.Request) -> web.Response:
+        require(gateway.store is not None, "未启用数据库存储", 500, "store_unavailable")
+        try:
+            row_id = int(req.match_info["id"])
+        except ValueError as exc:
+            raise GatewayError(400, "配置 id 无效", "invalid_id") from exc
+        rows = gateway.store.all()
+        require(any(item["id"] == row_id for item in rows), "配置行不存在", 404, "config_not_found")
+        require(row_id != gateway.active_id, "不能删除当前激活的配置")
+        require(len(rows) > 1, "至少保留一条配置")
+        gateway.store.delete(row_id)
+        return _json({"ok": True, "saved": _saved_list(gateway)})
+
     app.router.add_get("/ui", ui)
     app.router.add_get("/ui/", ui)
     app.router.add_get("/api/config", get_config)
     app.router.add_post("/api/config", post_config)
     app.router.add_post("/api/test", test_config)
+    app.router.add_post("/api/providers", add_provider)
+    app.router.add_post("/api/providers/{id}/activate", activate_provider)
+    app.router.add_delete("/api/providers/{id}", delete_provider)
