@@ -1,0 +1,116 @@
+"""端到端测试：用本地模拟上游验证转发与格式转换。"""
+
+from __future__ import annotations
+
+import json
+import unittest
+
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
+
+from unify_llm_api.config import Config
+from unify_llm_api.errors import GatewayError
+from unify_llm_api.server import create_app
+from unify_llm_api.upstream import Upstream
+
+
+async def upstream_chat(req: web.Request) -> web.StreamResponse:
+    assert req.headers.get("X-Custom-Auth") == "secret"  # 自定义 header 被透传
+    body = await req.json()
+    assert body["stream"] is True  # 上游始终收到流式请求
+    resp = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
+    await resp.prepare(req)
+    for text in ("hel", "lo"):
+        chunk = {"choices": [{"index": 0, "delta": {"content": text}, "finish_reason": None}]}
+        await resp.write(("data: " + json.dumps(chunk) + "\n\n").encode())
+    tail = {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 2}}
+    await resp.write(("data: " + json.dumps(tail) + "\n\n").encode())
+    await resp.write(b"data: [DONE]\n\n")
+    await resp.write_eof()
+    return resp
+
+
+async def upstream_models(_req: web.Request) -> web.Response:
+    return web.json_response({
+        "agents": [{"name": "craft", "models": ["m1"]}],
+        "availableModels": ["m1"],
+        "models": [{"id": "m1", "name": "Model 1", "supportsToolCall": True}],
+    })
+
+
+class TestGateway(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        upstream = web.Application()
+        upstream.router.add_post("/v2/chat/completions", upstream_chat)
+        upstream.router.add_get("/v3/config", upstream_models)
+        self.upstream = TestClient(TestServer(upstream))
+        await self.upstream.start_server()
+
+        config = Config(
+            base_url=str(self.upstream.make_url("")),
+            headers={"X-Custom-Auth": "secret"},
+        )
+        self.gateway = TestClient(TestServer(create_app(config)))
+        await self.gateway.start_server()
+
+    async def asyncTearDown(self) -> None:
+        await self.gateway.close()
+        await self.upstream.close()
+
+    async def test_health(self) -> None:
+        resp = await self.gateway.get("/health")
+        self.assertEqual(resp.status, 200)
+        self.assertEqual((await resp.json())["status"], "ok")
+
+    async def test_non_streaming_chat(self) -> None:
+        resp = await self.gateway.post("/v1/chat/completions", json={
+            "model": "m1",
+            "messages": [{"role": "user", "content": "hi"}],
+        })
+        self.assertEqual(resp.status, 200)
+        data = await resp.json()
+        self.assertEqual(data["object"], "chat.completion")
+        self.assertEqual(data["choices"][0]["message"]["content"], "hello")
+        self.assertEqual(data["choices"][0]["finish_reason"], "stop")
+
+    async def test_streaming_chat(self) -> None:
+        resp = await self.gateway.post("/v1/chat/completions", json={
+            "model": "m1",
+            "messages": [{"role": "user", "content": "hi"}],
+            "stream": True,
+        })
+        self.assertEqual(resp.status, 200)
+        self.assertIn("text/event-stream", resp.headers["Content-Type"])
+        body = await resp.text()
+        self.assertIn("[DONE]", body)
+        chunks = [json.loads(line[6:]) for line in body.splitlines()
+                  if line.startswith("data: ") and line[6:] != "[DONE]"]
+        text = "".join(c["choices"][0]["delta"].get("content", "")
+                       for c in chunks if c.get("choices"))
+        self.assertEqual(text, "hello")
+
+    async def test_models(self) -> None:
+        resp = await self.gateway.get("/v1/models")
+        self.assertEqual(resp.status, 200)
+        data = await resp.json()
+        self.assertEqual(data["object"], "list")
+        self.assertEqual(data["data"][0]["id"], "m1")
+
+    async def test_proxy_is_used_for_upstream(self) -> None:
+        # 指向一个不可达的代理：若代理生效，请求会在连代理时失败，
+        # 而不是直连到本地正常运行的模拟上游。
+        config = Config(base_url=str(self.upstream.make_url("")),
+                        proxy="http://127.0.0.1:1")
+        client = Upstream(config)
+        await client.start()
+        try:
+            with self.assertRaises(GatewayError) as ctx:
+                await client.get_json("/v3/config")
+            self.assertEqual(ctx.exception.code, "upstream_connection_error")
+        finally:
+            await client.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

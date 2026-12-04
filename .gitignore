@@ -1,0 +1,16 @@
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# 本地配置与凭据（仅示例文件入库）
+config.json
+.env
+
+# 编辑器 / 系统
+.DS_Store
+.idea/
+.vscode/

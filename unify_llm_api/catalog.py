@@ -1,0 +1,87 @@
+"""模型列表格式转换：上游 /v3/config 配置 -> OpenAI /v1/models。"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from .errors import require
+
+_EXCLUDED_TAGS = {"text-to-image", "text-to-video", "image-to-video"}
+
+
+def unwrap_product(body: dict) -> dict:
+    """拆掉上游 ``{code, msg, data}`` 信封。"""
+    require(isinstance(body, dict), "上游模型配置必须是 JSON 对象", 502, "invalid_catalog")
+    require(not body.get("error") and body.get("code") in (None, 0, 200, "0", "200"),
+            str(body.get("msg") or "上游返回错误"), 502, "upstream_error")
+    return body.get("data", body)
+
+
+def visible(product: dict) -> list[dict]:
+    """从上游配置中筛出可用于对话的模型。"""
+    product = unwrap_product(product)
+
+    agents = product.get("agents") or []
+    agent = next((a for a in agents if a.get("name") == "craft"), None)
+    agent = agent or next((a for a in agents if "default" in (a.get("tags") or [])), None)
+    agent = agent or next((a for a in agents if a.get("name") == "cli"), None)
+
+    available = set(product.get("availableModels") or [])
+    if agent and isinstance(agent.get("models"), list):
+        ids = set(agent["models"])
+    elif available:
+        ids = available
+    else:
+        ids = {m.get("id") for m in product.get("models", []) if isinstance(m.get("id"), str)}
+
+    result: dict[str, dict] = {}
+    for model in product.get("models") or []:
+        model_id = model.get("id")
+        if not isinstance(model_id, str) or model_id not in ids:
+            continue
+        if available and model_id not in available:
+            continue
+        if model.get("local") or model.get("url") or model.get("disabled"):
+            continue
+        if model.get("enabled") is False or model.get("hidden"):
+            continue
+        if _EXCLUDED_TAGS.intersection(model.get("tags") or []):
+            continue
+        result.setdefault(model_id, model)
+    return list(result.values())
+
+
+def to_openai_model(model: dict) -> dict:
+    """单个模型 -> OpenAI Model 对象。"""
+    reasoning = model.get("reasoning") or {}
+    context = model.get("contextWindow") or {}
+    return {
+        "id": model["id"],
+        "object": "model",
+        "created": 0,
+        "owned_by": "user",
+        "metadata": {
+            "name": model.get("name", model["id"]),
+            "max_input_tokens": model.get("maxInputTokens"),
+            "max_output_tokens": model.get("maxOutputTokens"),
+            "reasoning_efforts": [e for e in reasoning.get("supportedEfforts", [])
+                                  if e in {"minimal", "low", "medium", "high", "xhigh", "max"}],
+            "supports_tools": bool(model.get("supportsToolCall")),
+            "supports_images": bool(model.get("supportsImages")),
+            "context_lengths": context.get("supportedLengths", []),
+        },
+    }
+
+
+def to_openai_models(product: dict) -> dict:
+    """上游模型配置 -> OpenAI GET /v1/models 响应。"""
+    data = [to_openai_model(model) for model in visible(product)]
+    data.sort(key=lambda item: item["id"])
+    return {"object": "list", "data": data}
+
+
+def find_model(product: dict, model_id: str) -> dict | None:
+    for model in visible(product):
+        if model["id"] == model_id:
+            return to_openai_model(model)
+    return None

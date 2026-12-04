@@ -1,0 +1,170 @@
+# unify-llm-api
+
+一个轻量级的协议转换代理网关：把各家大语言模型提供商的 API，转换成统一的 **OpenAI Chat Completions** 协议，让更多客户端无需改造即可接入。
+
+## 项目定位
+
+**只做格式转换，不做鉴权。**
+
+- 网关只负责消息格式与模型列表格式的转换。
+- 上游 API 的地址和请求 header 完全由用户提供，网关原样透传。
+- 不实现登录、OAuth、令牌刷新、账号管理等逻辑——这类适配过于复杂，也不是本项目的目标。
+
+第一个适配目标是腾讯云原生构建（CNB）的 AI IDE API，其固定配置封装在 `unify_llm_api/providers/tencent_cnb.py` 模块中（消息格式参考 `yxxawa/workbuddy_to_api`）。后续可扩展到其他提供商。
+
+## 功能范围
+
+| 对外接口 | 说明 | 上游接口（默认） |
+| --- | --- | --- |
+| `POST /v1/chat/completions` | OpenAI Chat Completions 对话接口，支持流式与非流式 | `/v2/chat/completions` |
+| `GET /v1/models` | OpenAI 模型列表 | `/v3/config` |
+| `GET /v1/models/{model_id}` | 查询单个模型 | `/v3/config` |
+| `GET /health` | 健康检查 | — |
+
+### 消息格式转换
+
+- 合并 `system` / `developer` 消息为上游要求的单条 `system` 指令。
+- 规范 `tool_choice`（命名工具 → `required` 并过滤工具列表）。
+- 把 `response_format` 的 JSON 要求转换为 system 指令。
+- 流式响应：把上游 SSE 数据块规整为 OpenAI `chat.completion.chunk`，并补发 `[DONE]`。
+- 非流式响应：把上游流式数据块聚合为单个 `chat.completion`。
+- 支持 `reasoning_content`、`tool_calls`、`usage`、SSE 快照去重等细节。
+
+### 模型列表转换
+
+把上游 `/v3/config` 的 proprietary 配置：
+
+- 按 `agents` / `availableModels` 过滤可见模型，排除图片/视频等非对话模型；
+- 转换为 OpenAI `GET /v1/models` 的 `{"object": "list", "data": [...]}` 格式；
+- 在 `metadata` 中保留 token 上限、推理强度、工具/图片能力等信息。
+
+## 技术栈
+
+- Python 3.11+（已在 3.14 验证）
+- 仅依赖 `aiohttp`（同时作为 HTTP 服务端与客户端）
+- 使用 Python venv 隔离环境
+
+## 快速开始
+
+```bash
+# 创建虚拟环境
+python3 -m venv .venv
+source .venv/bin/activate          # Windows: .venv\Scripts\activate
+
+# 安装依赖
+pip install -r requirements.txt
+
+# 准备配置
+cp config.example.json config.json
+# 编辑 config.json，填入你自己的 token 与代理设置
+
+# 启动网关
+python -m unify_llm_api
+```
+
+默认监听 `127.0.0.1:11434`（与 Ollama 默认端口一致，方便兼容测试）。
+
+## 配置
+
+配置从 `config.json` 读取，也可通过环境变量覆盖（环境变量优先）：
+
+```json
+{
+  "provider": "tencent_cnb",
+  "headers": {
+    "Authorization": "Bearer your-token-here"
+  },
+  "proxy": "http://127.0.0.1:3030",
+  "trust_env_proxy": false,
+  "timeout": 120,
+  "host": "127.0.0.1",
+  "port": 11434
+}
+```
+
+- `provider`：内置提供商预设名。当前支持 `tencent_cnb`（腾讯云原生构建）。预设提供该上游的 `base_url`、`chat_path`、`models_path` 及 IDE 风格固定 header，本地配置只需提供鉴权 token。不填则按通用模式，需自行给出 `base_url` 等字段。
+- `headers`：**自定义请求头**，按需填写，同名项会覆盖预设值。若上游不使用标准 Bearer Token，可在这里放任意鉴权头（如 `X-Api-Key`）。网关不做任何鉴权处理。
+- `base_url` / `chat_path` / `models_path`：通用模式下手动指定上游地址与接口路径。
+- `timeout`：上游请求超时（秒）。
+- `host` / `port`：网关监听地址，默认 `11434`。
+
+### 通过 HTTP 代理访问上游
+
+网关访问上游时支持 HTTP 代理，两种配置方式：
+
+1. **显式指定**（推荐）：设置 `proxy`，例如本机代理 `http://127.0.0.1:10808`。
+2. **读取环境变量**：设置 `trust_env_proxy: true`，网关会读取 `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` / `NO_PROXY`。显式 `proxy` 优先于环境变量。
+
+代理只作用于网关发往上游的请求，不影响客户端访问网关本身。
+
+环境变量：`UNIFY_CONFIG`、`UNIFY_PROVIDER`、`UNIFY_BASE_URL`、`UNIFY_HEADERS`（JSON 字符串）、`UNIFY_CHAT_PATH`、`UNIFY_MODELS_PATH`、`UNIFY_TIMEOUT`、`UNIFY_HOST`、`UNIFY_PORT`、`UNIFY_PROXY`、`UNIFY_TRUST_ENV_PROXY`。
+
+命令行也可覆盖监听地址：
+
+```bash
+python -m unify_llm_api --host 0.0.0.0 --port 11434 --config config.json
+```
+
+## 调用示例
+
+```bash
+# 对话（非流式）
+curl http://127.0.0.1:11434/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -d '{"model":"<模型ID>","messages":[{"role":"user","content":"你好"}]}'
+
+# 对话（流式）
+curl http://127.0.0.1:11434/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -d '{"model":"<模型ID>","messages":[{"role":"user","content":"你好"}],"stream":true}'
+
+# 模型列表
+curl http://127.0.0.1:11434/v1/models
+```
+
+任何 OpenAI SDK 只需把 `base_url` 指向 `http://127.0.0.1:11434/v1` 即可接入。
+
+## 项目结构
+
+```
+unify-llm-api/
+├── config.example.json      # 配置示例
+├── requirements.txt
+├── unify_llm_api/
+│   ├── __main__.py          # 命令行入口
+│   ├── config.py            # 配置加载
+│   ├── errors.py            # 错误类型
+│   ├── upstream.py          # 上游请求转发
+│   ├── protocol.py          # 消息格式与流式协议转换
+│   ├── catalog.py           # 模型列表转换
+│   ├── server.py            # HTTP 路由
+│   └── providers/           # 内置提供商预设
+│       └── tencent_cnb.py   # 腾讯云原生构建 CNB API
+└── tests/
+    ├── test_conversion.py   # 格式转换单元测试
+    ├── test_gateway.py      # 端到端测试（模拟上游）
+    └── test_config.py       # 配置与 provider 预设测试
+```
+
+## 测试
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+测试使用本地模拟上游，不依赖真实 API 或网络。
+
+## 工作进度
+
+- [x] 初始化 Git 仓库
+- [x] Python venv 环境与依赖管理
+- [x] 腾讯 API → OpenAI Chat Completions 格式转换（消息 + 流式）
+- [x] 腾讯模型列表 → OpenAI `/v1/models` 格式转换
+- [x] 自定义 URL 与自定义 header 透传
+- [x] HTTP 代理支持（显式配置 + 环境变量）
+- [x] 单元测试与端到端测试
+- [x] 腾讯云原生构建（CNB）API 预设模块
+- [x] 真实上游 API 联调验证（经 HTTP 代理）
+- [ ] OpenAI Responses API 适配
+- [ ] Anthropic Messages API 适配
+- [ ] 其他模型提供商适配

@@ -1,0 +1,129 @@
+"""配置加载：上游地址与自定义 header 完全由用户提供。
+
+网关不处理登录、鉴权或令牌刷新，只按用户给出的 header 原样转发请求。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from .errors import GatewayError, require
+from .providers import PROVIDERS
+
+DEFAULT_CHAT_PATH = "/v2/chat/completions"
+DEFAULT_MODELS_PATH = "/v3/config"
+
+
+@dataclass
+class Config:
+    base_url: str
+    provider: str | None = None
+    headers: dict[str, str] = field(default_factory=dict)
+    chat_path: str = DEFAULT_CHAT_PATH
+    models_path: str = DEFAULT_MODELS_PATH
+    timeout: float = 120.0
+    host: str = "127.0.0.1"
+    port: int = 11434
+    proxy: str | None = None
+    trust_env_proxy: bool = False
+
+    def __post_init__(self) -> None:
+        parsed = urlsplit(self.base_url)
+        require(parsed.scheme in ("http", "https") and bool(parsed.netloc),
+                "base_url 必须是合法的 http(s) 地址", 500, "invalid_config")
+        self.base_url = self.base_url.rstrip("/")
+        for name in ("chat_path", "models_path"):
+            path = getattr(self, name)
+            require(isinstance(path, str) and path.startswith("/"),
+                    f"{name} 必须以 / 开头", 500, "invalid_config")
+        require(isinstance(self.headers, dict), "headers 必须是 JSON 对象", 500, "invalid_config")
+        for key, value in self.headers.items():
+            require(isinstance(key, str) and isinstance(value, str),
+                    "headers 的键和值都必须是字符串", 500, "invalid_config")
+        require(isinstance(self.timeout, (int, float)) and self.timeout > 0,
+                "timeout 必须是正数", 500, "invalid_config")
+        require(isinstance(self.port, int) and 0 < self.port < 65536,
+                "port 必须是 1-65535 的整数", 500, "invalid_config")
+        if self.proxy is not None:
+            require(isinstance(self.proxy, str), "proxy 必须是字符串", 500, "invalid_config")
+            parsed_proxy = urlsplit(self.proxy)
+            require(parsed_proxy.scheme in ("http", "https") and bool(parsed_proxy.netloc),
+                    "proxy 必须是合法的 http(s) 代理地址", 500, "invalid_config")
+        require(type(self.trust_env_proxy) is bool,
+                "trust_env_proxy 必须是布尔值", 500, "invalid_config")
+
+    def url(self, path: str) -> str:
+        return self.base_url + path
+
+    def upstream_headers(self) -> dict[str, str]:
+        """透传用户配置的 header；仅补齐必要的内容类型。"""
+        headers = dict(self.headers)
+        headers.setdefault("Content-Type", "application/json")
+        headers.setdefault("Accept", "application/json")
+        return headers
+
+
+def load_config(path: str | None = None) -> Config:
+    """从 JSON 文件加载配置，环境变量优先于文件。"""
+    config_path = Path(path or os.environ.get("UNIFY_CONFIG", "config.json"))
+    data: dict = {}
+    if config_path.exists():
+        try:
+            data = json.loads(config_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise GatewayError(500, f"无法读取配置文件 {config_path}: {exc}", "invalid_config") from exc
+        require(isinstance(data, dict), "配置文件根节点必须是 JSON 对象", 500, "invalid_config")
+
+    def pick(env: str, key: str, default=None):
+        value = os.environ.get(env)
+        return value if value is not None else data.get(key, default)
+
+    provider = pick("UNIFY_PROVIDER", "provider")
+    preset = PROVIDERS.get(provider) if provider else None
+    require(provider is None or preset is not None,
+            f"未知提供商: {provider}（可选: {', '.join(PROVIDERS)}）", 500, "invalid_config")
+
+    headers_raw = pick("UNIFY_HEADERS", "headers", {})
+    if isinstance(headers_raw, str):
+        try:
+            headers_raw = json.loads(headers_raw)
+        except ValueError as exc:
+            raise GatewayError(500, f"UNIFY_HEADERS 不是合法 JSON: {exc}", "invalid_config") from exc
+    require(isinstance(headers_raw, dict), "headers 必须是 JSON 对象", 500, "invalid_config")
+    # 预设提供该上游的固定 header，用户在本地配置中按同名覆盖。
+    headers = {**(preset.get("headers") or {} if preset else {}), **headers_raw}
+
+    base_url = pick("UNIFY_BASE_URL", "base_url", (preset or {}).get("base_url"))
+    require(isinstance(base_url, str) and base_url.strip(),
+            "缺少 base_url：请在 config.json 或 UNIFY_BASE_URL 中提供上游 API 地址",
+            500, "invalid_config")
+
+    try:
+        port = int(pick("UNIFY_PORT", "port", 11434))
+        timeout = float(pick("UNIFY_TIMEOUT", "timeout", 120))
+    except (TypeError, ValueError) as exc:
+        raise GatewayError(500, f"port/timeout 配置无效: {exc}", "invalid_config") from exc
+
+    trust_env_raw = pick("UNIFY_TRUST_ENV_PROXY", "trust_env_proxy", False)
+    if isinstance(trust_env_raw, str):
+        lowered = trust_env_raw.strip().lower()
+        require(lowered in ("1", "true", "yes", "on", "0", "false", "no", "off", ""),
+                "trust_env_proxy 必须是布尔值", 500, "invalid_config")
+        trust_env_raw = lowered in ("1", "true", "yes", "on")
+
+    return Config(
+        base_url=base_url,
+        headers=headers,
+        provider=provider,
+        chat_path=pick("UNIFY_CHAT_PATH", "chat_path", (preset or {}).get("chat_path", DEFAULT_CHAT_PATH)),
+        models_path=pick("UNIFY_MODELS_PATH", "models_path", (preset or {}).get("models_path", DEFAULT_MODELS_PATH)),
+        timeout=timeout,
+        host=pick("UNIFY_HOST", "host", "127.0.0.1"),
+        port=port,
+        proxy=pick("UNIFY_PROXY", "proxy"),
+        trust_env_proxy=trust_env_raw,
+    )
