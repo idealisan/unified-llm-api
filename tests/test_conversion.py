@@ -144,6 +144,14 @@ class TestCatalog(unittest.TestCase):
         self.assertEqual(model["max_model_len"], 100)
         self.assertTrue(model["metadata"]["supports_tools"])
 
+    def test_single_effort_field_is_supported(self):
+        product = {
+            "models": [{"id": "m1", "reasoning": {"effort": "high"}}],
+        }
+        model = to_openai_models(product)["data"][0]
+        self.assertEqual(model["metadata"]["reasoning_efforts"], ["high"])
+        self.assertEqual(model["metadata"]["default_reasoning_effort"], "high")
+
     def test_find_model(self):
         self.assertIsNotNone(find_model(self.PRODUCT, "m1"))
         self.assertIsNone(find_model(self.PRODUCT, "m2"))

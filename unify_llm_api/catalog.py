@@ -7,8 +7,17 @@ from typing import Any
 from .errors import require
 
 _EXCLUDED_TAGS = {"text-to-image", "text-to-video", "image-to-video"}
+_ALLOWED_EFFORTS = {"minimal", "low", "medium", "high", "xhigh", "max"}
 # vLLM 客户端（如 OpenCode）的模型发现只收录 owner 为 vllm 的模型卡。
 VLLM_OWNER = "vllm"
+
+
+def _efforts(reasoning: dict) -> list[str]:
+    """兼容 supportedEfforts 数组与单一 effort 字段两种写法。"""
+    raw = reasoning.get("supportedEfforts") or []
+    if not raw and reasoning.get("effort"):
+        raw = [reasoning["effort"]]
+    return [e for e in raw if e in _ALLOWED_EFFORTS]
 
 
 def unwrap_product(body: dict) -> dict:
@@ -69,8 +78,8 @@ def to_openai_model(model: dict) -> dict:
             "name": model.get("name", model["id"]),
             "max_input_tokens": model.get("maxInputTokens"),
             "max_output_tokens": model.get("maxOutputTokens"),
-            "reasoning_efforts": [e for e in reasoning.get("supportedEfforts", [])
-                                  if e in {"minimal", "low", "medium", "high", "xhigh", "max"}],
+            "reasoning_efforts": _efforts(reasoning),
+            "default_reasoning_effort": reasoning.get("defaultEffort") or reasoning.get("effort"),
             "supports_tools": bool(model.get("supportsToolCall")),
             "supports_images": bool(model.get("supportsImages")),
             "context_lengths": context.get("supportedLengths", []),
