@@ -30,7 +30,21 @@
 - `tencent_cnb`：腾讯云原生构建（CNB）AI IDE API。
 - `workbuddy`：腾讯 WorkBuddy / CodeBuddy 官方 API。除 IDE 风格 header 外，还会按 `base_url` 动态生成 `X-Domain`（用户配置中的同名 header 优先）。国际站可把 `base_url` 改为 `https://www.workbuddy.ai` 并覆盖相应 IDE header。
 
-两者都只做格式转换：accessToken 由用户自行放进本地配置的 `Authorization` header，网关不处理登录、授权码轮询或令牌刷新。
+`tencent_cnb` 和通用模式只做格式转换：token 由用户自行放进本地配置的 `Authorization` header。`workbuddy` 额外内置了一套官方账号授权（见下）。
+
+## WorkBuddy 账号授权
+
+`workbuddy` 适配器支持参考仓库那套官方授权流程（仅此适配器）：
+
+1. 在 Web UI 选择国区/国际账号并发起授权，网关请求官方 `/v2/plugin/auth/state` 拿到 `state` 与授权链接。
+2. 用户点击链接在**官方网页**完成登录授权；UI 每秒轮询 `/api/workbuddy/login/{id}`。
+3. 网关依次请求 `/v2/plugin/auth/token` 与 `/v2/plugin/login/account`，拿到 accessToken / refreshToken 和账号资料。
+4. accessToken 到期前自动用 `X-Refresh-Token` 调 `/v2/plugin/auth/token/refresh` 刷新，并同步账号资料。
+5. 对话与模型请求自动附带 `Authorization: Bearer <accessToken>` 及 `X-User-Id` / `X-Enterprise-Id` / `X-Department-Info`。
+
+所有令牌与账号资料都写在**当前 provider 配置行的 JSON 字符串**里（`workbuddy.accounts`），也就是 `providers_configuration.db` 的 `data` 列，不落任何额外文件；管理 API 读取时令牌显示为 `********`。未完成的登录只保存在内存，5 分钟过期。
+
+> 其他适配器不需要这套流程：直接提供 URL、header 和 token 即可。
 
 ## 功能范围
 
@@ -161,6 +175,11 @@ python -m unify_llm_api --host 0.0.0.0 --port 8000 --db providers_configuration.
 | `POST /api/providers` | 新增一条 provider 配置（新行） |
 | `POST /api/providers/{id}/activate` | 激活指定配置并热重载 |
 | `DELETE /api/providers/{id}` | 删除指定配置（不能删当前激活或最后一条） |
+| `GET /api/workbuddy/accounts` | 列出已授权账号（仅 workbuddy 配置） |
+| `POST /api/workbuddy/login` | 发起授权，body 可含 `region: cn/intl` |
+| `GET /api/workbuddy/login/{id}` | 轮询授权状态 |
+| `DELETE /api/workbuddy/login/{id}` | 取消待授权请求 |
+| `DELETE /api/workbuddy/accounts/{id}` | 移除本地授权账号 |
 
 > 管理界面仅监听本机（默认 `127.0.0.1`），没有额外的登录鉴权。请勿把网关直接暴露到公网，也不要在不受信任的网络环境中使用。
 
@@ -227,6 +246,7 @@ unify-llm-api/
 │   ├── server.py            # HTTP 路由
 │   ├── admin.py             # Web 管理界面与配置 API
 │   ├── storage.py           # SQLite 两列配置存储
+│   ├── auth_workbuddy.py    # WorkBuddy 授权与令牌维护
 │   └── providers/           # 提供商适配器
 │       ├── base.py          # ProviderAdapter 抽象基类
 │       ├── tencent_cnb.py   # 腾讯云原生构建 CNB 适配器
@@ -238,7 +258,8 @@ unify-llm-api/
     ├── test_config.py       # 配置与 provider 预设测试
     ├── test_admin.py        # 管理界面与配置 API 测试
     ├── test_storage.py      # SQLite 存储测试
-    └── test_adapters.py     # 适配器抽象与注册表测试
+    ├── test_adapters.py     # 适配器抽象与注册表测试
+    └── test_auth_workbuddy.py # WorkBuddy 授权流程测试
 ```
 
 ## 测试
@@ -266,6 +287,7 @@ python -m unittest discover -s tests -v
 - [x] SQLite 配置持久化（两列表、按 provider 行级更新）
 - [x] ProviderAdapter 抽象基类与适配器注册表
 - [x] WorkBuddy 官方 API 适配器（含动态 X-Domain）
+- [x] WorkBuddy 官方账号授权与令牌刷新（数据存于配置行 JSON）
 - [ ] OpenAI Responses API 适配
 - [ ] Anthropic Messages API 适配
 - [ ] 其他模型提供商适配

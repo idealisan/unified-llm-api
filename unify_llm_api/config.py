@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 from dataclasses import dataclass, field
@@ -28,6 +29,20 @@ def _masked_headers(headers: dict[str, str]) -> dict[str, str]:
     }
 
 
+def _mask_extras(extras: dict) -> dict:
+    """脱敏扩展字段里的授权令牌，避免管理 API 把它读出来。"""
+    result = copy.deepcopy(extras)
+    workbuddy = result.get("workbuddy")
+    if isinstance(workbuddy, dict):
+        for account in workbuddy.get("accounts") or []:
+            auth = account.get("auth") if isinstance(account, dict) else None
+            if isinstance(auth, dict):
+                for key in ("accessToken", "refreshToken"):
+                    if auth.get(key):
+                        auth[key] = MASK
+    return result
+
+
 @dataclass
 class Config:
     base_url: str
@@ -40,6 +55,8 @@ class Config:
     port: int = 8000
     proxy: str | None = None
     trust_env_proxy: bool = False
+    # 配置行里的非标准字段（如 workbuddy 授权数据）原样保留，不被配置层丢弃。
+    extras: dict = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         parsed = urlsplit(self.base_url)
@@ -78,7 +95,7 @@ class Config:
 
     def to_dict(self, mask_secrets: bool = False) -> dict:
         headers = _masked_headers(self.headers) if mask_secrets else dict(self.headers)
-        return {
+        result = {
             "provider": self.provider,
             "base_url": self.base_url,
             "headers": headers,
@@ -90,6 +107,8 @@ class Config:
             "proxy": self.proxy,
             "trust_env_proxy": self.trust_env_proxy,
         }
+        result.update(_mask_extras(self.extras) if mask_secrets else copy.deepcopy(self.extras))
+        return result
 
 
 def save_config(path: str | Path, data: dict) -> None:
@@ -141,6 +160,10 @@ def config_from_data(data: dict, *, apply_env: bool = True) -> Config:
                 "trust_env_proxy 必须是布尔值", 500, "invalid_config")
         trust_env_raw = lowered in ("1", "true", "yes", "on")
 
+    known = {
+        "provider", "base_url", "headers", "chat_path", "models_path",
+        "timeout", "host", "port", "proxy", "trust_env_proxy", "active",
+    }
     return Config(
         base_url=base_url,
         headers=headers,
@@ -152,6 +175,7 @@ def config_from_data(data: dict, *, apply_env: bool = True) -> Config:
         port=port,
         proxy=pick("UNIFY_PROXY", "proxy"),
         trust_env_proxy=trust_env_raw,
+        extras={key: value for key, value in data.items() if key not in known},
     )
 
 

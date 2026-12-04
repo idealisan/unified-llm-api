@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from unify_llm_api.config import Config, load_config
+from unify_llm_api.config import MASK, Config, config_from_data, load_config
 from unify_llm_api.errors import GatewayError
 
 
@@ -23,6 +23,19 @@ class TestConfig(unittest.TestCase):
     def test_trust_env_proxy_validation(self):
         with self.assertRaises(GatewayError):
             Config(base_url="https://example.com", trust_env_proxy="yes")
+
+    def test_extras_masked_and_preserved(self):
+        extras = {"workbuddy": {"accounts": [{
+            "id": "a", "auth": {"accessToken": "secret", "refreshToken": "ref"},
+        }]}}
+        config = Config(base_url="https://example.com", extras=extras)
+        masked = config.to_dict(mask_secrets=True)
+        self.assertEqual(masked["workbuddy"]["accounts"][0]["auth"]["accessToken"], MASK)
+        self.assertEqual(config.to_dict()["workbuddy"]["accounts"][0]["auth"]["accessToken"], "secret")
+
+        loaded = config_from_data({"base_url": "https://example.com", "workbuddy": extras["workbuddy"]},
+                                  apply_env=False)
+        self.assertEqual(loaded.extras["workbuddy"]["accounts"][0]["auth"]["refreshToken"], "ref")
 
     def test_provider_preset(self):
         with tempfile.TemporaryDirectory() as directory:

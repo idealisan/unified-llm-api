@@ -112,6 +112,11 @@ class TestAdmin(unittest.IsolatedAsyncioTestCase):
         resp = await self.client.delete(f"/api/providers/{new_id}")
         self.assertEqual(resp.status, 400)  # 至少保留一条
 
+    async def test_workbuddy_auth_requires_workbuddy_provider(self) -> None:
+        resp = await self.client.get("/api/workbuddy/accounts")
+        self.assertEqual(resp.status, 400)
+        self.assertEqual((await resp.json())["error"]["code"], "workbuddy_auth_unavailable")
+
     async def test_connection_test(self) -> None:
         resp = await self.client.post("/api/test", json={})
         data = await resp.json()

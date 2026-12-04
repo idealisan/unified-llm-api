@@ -10,6 +10,7 @@ import os
 from aiohttp import web
 
 from . import __version__
+from .auth_workbuddy import WorkBuddyAuth
 from .catalog import find_model
 from .config import Config, load_stored_config
 from .errors import GatewayError, require
@@ -44,7 +45,13 @@ class Gateway:
         self.store = store
         active = store.active() if store is not None else None
         self.active_id = active["id"] if active else None
-        self.upstream = Upstream(config, self.adapter)
+        self.auth = self._make_auth(config)
+        self.upstream = Upstream(config, self.adapter, self.auth)
+
+    def _make_auth(self, config: Config) -> WorkBuddyAuth | None:
+        if config.provider != "workbuddy" or self.store is None or self.active_id is None:
+            return None
+        return WorkBuddyAuth(self.store, self.active_id, config)
 
     async def start(self, _app: web.Application) -> None:
         await self.upstream.start()
@@ -57,7 +64,8 @@ class Gateway:
         await self.upstream.close()
         self.config = config
         self.adapter = get_adapter(config.provider)
-        self.upstream = Upstream(config, self.adapter)
+        self.auth = self._make_auth(config)
+        self.upstream = Upstream(config, self.adapter, self.auth)
         await self.upstream.start()
 
     async def health(self, _req: web.Request) -> web.Response:

@@ -12,9 +12,10 @@ from .errors import GatewayError, require
 
 
 class Upstream:
-    def __init__(self, config: Config, adapter=None):
+    def __init__(self, config: Config, adapter=None, auth=None):
         self.config = config
         self.adapter = adapter
+        self.auth = auth
         self.session: ClientSession | None = None
 
     async def start(self) -> None:
@@ -42,13 +43,20 @@ class Upstream:
                 headers.setdefault(key, value)
         return headers
 
+    async def _request_headers(self) -> dict[str, str]:
+        headers = self._headers()
+        if self.auth is not None:
+            # 授权模块生成的 token / 账号头优先级最高。
+            headers.update(await self.auth.headers())
+        return headers
+
     async def post_stream(self, path: str, body: dict) -> Any:
         """发起流式 POST，返回原始响应（由调用方读取）。"""
         try:
             response = await self._session().post(
                 self.config.url(path),
                 json=body,
-                headers=self._headers(),
+                headers=await self._request_headers(),
                 allow_redirects=False,
             )
         except TimeoutError as exc:
@@ -64,7 +72,7 @@ class Upstream:
         try:
             async with self._session().get(
                 self.config.url(path),
-                headers=self._headers(),
+                headers=await self._request_headers(),
                 allow_redirects=False,
             ) as response:
                 if not 200 <= response.status < 300:

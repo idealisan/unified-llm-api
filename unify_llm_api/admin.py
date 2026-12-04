@@ -100,6 +100,24 @@ PAGE = r"""<!DOCTYPE html>
     <div class="hint">每条配置独立存为数据库里的一行 JSON；保存修改只更新当前行。</div>
   </div>
 
+  <div class="card" id="wb-card" hidden>
+    <label>WorkBuddy 官方账号授权</label>
+    <div id="wb-accounts" class="hint">载入中…</div>
+    <div class="actions" style="margin-top:10px">
+      <button class="btn" onclick="wbStart('cn')">授权国区账号 (cn)</button>
+      <button class="btn" onclick="wbStart('intl')">授权国际账号 (gl)</button>
+      <button class="btn" onclick="wbRefreshAccounts()">刷新账号列表</button>
+    </div>
+    <div class="hint">令牌与账号资料保存在当前配置行的 SQLite JSON 中，不写任何文件。对话请求会自动使用已授权账号。</div>
+  </div>
+
+  <dialog id="wb-dialog">
+    <h3>WorkBuddy 官方授权</h3>
+    <p id="wb-status">请在官方页面完成授权。</p>
+    <p><a id="wb-link" href="#" target="_blank" rel="noopener">打开官方授权页面</a></p>
+    <button class="btn" onclick="wbCancel()">取消</button>
+  </dialog>
+
   <div class="card">
     <label>自定义请求头（鉴权、IDE 头等）</label>
     <table>
@@ -128,7 +146,9 @@ PAGE = r"""<!DOCTYPE html>
 
 <script>
 const $ = id => document.getElementById(id);
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 let presets = {};
+let wbLogin = null;
 
 function msg(text, kind) {
   const el = $('msg'); el.textContent = text; el.className = kind || '';
@@ -143,6 +163,67 @@ function addHeaderRow(name='', value='') {
   const d = document.createElement('button'); d.className='del'; d.textContent='×'; d.onclick=()=>tr.remove();
   tdName.appendChild(n); tdValue.appendChild(v); tdDel.appendChild(d);
   tr.append(tdName, tdValue, tdDel); $('headers-body').appendChild(tr);
+}
+function renderWbAccounts(accounts) {
+  const el = $('wb-accounts');
+  el.innerHTML = '';
+  if (!accounts || !accounts.length) { el.textContent = '暂无已授权账号'; return; }
+  accounts.forEach(a => {
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;align-items:center;gap:10px;padding:6px 0;border-bottom:1px solid var(--line);';
+    const name = document.createElement('span');
+    name.style.flex = '1';
+    const p = a.profile || {};
+    name.textContent = (a.region === 'cn' ? '国区' : '国际') + ' · ' + (p.nickname || p.uid || a.id);
+    row.appendChild(name);
+    const del = document.createElement('button'); del.className = 'btn'; del.textContent = '移除';
+    del.onclick = () => wbRemove(a.id); row.appendChild(del);
+    el.appendChild(row);
+  });
+}
+async function wbRefreshAccounts() {
+  try {
+    const d = await (await fetch('/api/workbuddy/accounts')).json();
+    renderWbAccounts(d.accounts || []);
+  } catch (e) { $('wb-accounts').textContent = '读取失败: ' + e; }
+}
+async function wbStart(region) {
+  try {
+    const r = await fetch('/api/workbuddy/login', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({region})});
+    const d = await r.json();
+    if (!d.ok) { msg('发起授权失败: ' + (d.error && d.error.message || ''), 'err'); return; }
+    wbLogin = d.login_id;
+    $('wb-link').href = d.auth_url;
+    $('wb-status').textContent = '请在官方页面完成网页授权，完成后此窗口会自动关闭。';
+    $('wb-dialog').showModal();
+    wbPoll(d.interval_ms || 1000);
+  } catch (e) { msg('发起授权失败: ' + e, 'err'); }
+}
+async function wbPoll(interval) {
+  if (!wbLogin) return;
+  await sleep(interval);
+  const id = wbLogin;
+  try {
+    const d = await (await fetch('/api/workbuddy/login/' + id)).json();
+    if (!wbLogin || wbLogin !== id) return;
+    if (d.status === 'complete') {
+      wbLogin = null; $('wb-dialog').close(); msg('授权成功，账号已保存到配置行', 'ok');
+      await wbRefreshAccounts(); return;
+    }
+    wbPoll(d.interval_ms || interval);
+  } catch (e) { msg('轮询授权失败: ' + e, 'err'); }
+}
+async function wbCancel() {
+  const id = wbLogin;
+  wbLogin = null;
+  if (id) await fetch('/api/workbuddy/login/' + id, {method:'DELETE'}).catch(()=>{});
+  $('wb-dialog').close();
+}
+async function wbRemove(id) {
+  if (!confirm('确认移除这个本地授权账号？')) return;
+  const d = await (await fetch('/api/workbuddy/accounts/' + id, {method:'DELETE'})).json();
+  msg(d.ok ? '已移除账号' : '移除失败', d.ok ? 'ok' : 'err');
+  renderWbAccounts(d.accounts || []);
 }
 function renderHeaders(headers) {
   $('headers-body').innerHTML = '';
@@ -224,6 +305,8 @@ async function load() {
     $('port').value = d.port || 8000;
     renderHeaders(d.headers || {});
     renderSaved(d.saved || []);
+    $('wb-card').hidden = d.provider !== 'workbuddy';
+    if (d.provider === 'workbuddy') await wbRefreshAccounts();
     msg('数据库: ' + d.config_path, '');
   } catch (e) { msg('读取配置失败: ' + e, 'err'); }
 }
@@ -277,6 +360,24 @@ def _restore_masks(body: dict, current: Config) -> dict:
         if value == MASK:
             headers[key] = current.headers.get(key, "")
     result["headers"] = headers
+
+    # 配置行里的 workbuddy 授权令牌同样以 MASK 展示，保存时按账号 id 还原。
+    submitted = result.get("workbuddy")
+    old_workbuddy = current.extras.get("workbuddy")
+    old_accounts = old_workbuddy.get("accounts") if isinstance(old_workbuddy, dict) else None
+    if isinstance(submitted, dict) and isinstance(old_accounts, list):
+        by_id = {item.get("id"): item for item in old_accounts if isinstance(item, dict)}
+        for account in submitted.get("accounts") or []:
+            if not isinstance(account, dict):
+                continue
+            old = by_id.get(account.get("id"))
+            if not old:
+                continue
+            auth = account.get("auth")
+            if isinstance(auth, dict):
+                for key in ("accessToken", "refreshToken"):
+                    if auth.get(key) == MASK:
+                        auth[key] = (old.get("auth") or {}).get(key, "")
     return result
 
 
@@ -375,8 +476,8 @@ def register_admin(app: web.Application, gateway) -> None:
         require(row is not None, "配置行不存在", 404, "config_not_found")
         gateway.store.set_active(row_id)
         config = config_from_data(row["config"], apply_env=False)
-        await gateway.reload(config)
         gateway.active_id = row_id
+        await gateway.reload(config)
         return _json({"ok": True, "config": config.to_dict(mask_secrets=True),
                       "saved": _saved_list(gateway)})
 
@@ -393,6 +494,37 @@ def register_admin(app: web.Application, gateway) -> None:
         gateway.store.delete(row_id)
         return _json({"ok": True, "saved": _saved_list(gateway)})
 
+    def workbuddy_auth():
+        require(gateway.auth is not None,
+                "当前配置不是 WorkBuddy，或尚未指定配置行", 400, "workbuddy_auth_unavailable")
+        return gateway.auth
+
+    async def wb_accounts(_req: web.Request) -> web.Response:
+        return _json({"ok": True, "accounts": workbuddy_auth().accounts()})
+
+    async def wb_login(req: web.Request) -> web.Response:
+        try:
+            body = await req.json()
+        except (ValueError, UnicodeError):
+            body = {}
+        if not isinstance(body, dict):
+            body = {}
+        data = await workbuddy_auth().start_login(body.get("region", "cn"))
+        return _json({"ok": True, **data})
+
+    async def wb_poll(req: web.Request) -> web.Response:
+        data = await workbuddy_auth().poll_login(req.match_info["id"])
+        return _json({"ok": True, **data})
+
+    async def wb_cancel(req: web.Request) -> web.Response:
+        workbuddy_auth().cancel_login(req.match_info["id"])
+        return _json({"ok": True})
+
+    async def wb_remove(req: web.Request) -> web.Response:
+        auth = workbuddy_auth()
+        auth.remove_account(req.match_info["id"])
+        return _json({"ok": True, "accounts": auth.accounts()})
+
     app.router.add_get("/ui", ui)
     app.router.add_get("/ui/", ui)
     app.router.add_get("/api/config", get_config)
@@ -401,3 +533,8 @@ def register_admin(app: web.Application, gateway) -> None:
     app.router.add_post("/api/providers", add_provider)
     app.router.add_post("/api/providers/{id}/activate", activate_provider)
     app.router.add_delete("/api/providers/{id}", delete_provider)
+    app.router.add_get("/api/workbuddy/accounts", wb_accounts)
+    app.router.add_post("/api/workbuddy/login", wb_login)
+    app.router.add_get("/api/workbuddy/login/{id}", wb_poll)
+    app.router.add_delete("/api/workbuddy/login/{id}", wb_cancel)
+    app.router.add_delete("/api/workbuddy/accounts/{id}", wb_remove)
