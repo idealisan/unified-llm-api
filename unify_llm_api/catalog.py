@@ -7,6 +7,8 @@ from typing import Any
 from .errors import require
 
 _EXCLUDED_TAGS = {"text-to-image", "text-to-video", "image-to-video"}
+# vLLM 客户端（如 OpenCode）的模型发现只收录 owner 为 vllm 的模型卡。
+VLLM_OWNER = "vllm"
 
 
 def unwrap_product(body: dict) -> dict:
@@ -59,7 +61,10 @@ def to_openai_model(model: dict) -> dict:
         "id": model["id"],
         "object": "model",
         "created": 0,
-        "owned_by": "user",
+        "owned_by": VLLM_OWNER,
+        "root": model["id"],
+        "parent": None,
+        "max_model_len": model.get("maxInputTokens"),
         "metadata": {
             "name": model.get("name", model["id"]),
             "max_input_tokens": model.get("maxInputTokens"),

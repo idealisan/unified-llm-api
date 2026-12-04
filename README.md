@@ -126,6 +126,33 @@ curl http://127.0.0.1:8000/v1/models
 
 任何 OpenAI SDK 只需把 `base_url` 指向 `http://127.0.0.1:8000/v1` 即可接入。
 
+## OpenCode 接入（vLLM 兼容模式）
+
+网关按 vLLM 的模型卡格式返回 `owned_by: "vllm"` 与 `max_model_len`，可被 OpenCode 的 vLLM 自动发现识别。OpenCode 配置示例：
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "vllm/hy4flash-free",
+  "providers": {
+    "vllm": {
+      "settings": {
+        "baseURL": "http://127.0.0.1:8000/v1"
+      },
+      "models": {
+        "hy4flash-free": {
+          "compatibility": { "reasoningField": "reasoning_content" }
+        }
+      }
+    }
+  }
+}
+```
+
+- 网关不要求客户端鉴权，因此不要配置 `apiKey`。
+- OpenCode 的 vLLM 自动发现只声明文本输入输出，不声明工具/视觉能力；如需工具调用，按 OpenCode 文档改用「兼容服务器」方式手动声明模型能力。
+- 上游返回的推理内容位于 `reasoning_content`，建议按上面设置 `reasoningField`。
+
 ## 项目结构
 
 ```

@@ -56,6 +56,15 @@ def prepare(body: dict) -> dict:
     """
     result = copy.deepcopy(body)
 
+    # OpenAI 新 SDK 默认发送 max_completion_tokens；上游只认 max_tokens。
+    if "max_completion_tokens" in result:
+        require("max_tokens" not in result,
+                "max_tokens 与 max_completion_tokens 只能指定一个")
+        result["max_tokens"] = result.pop("max_completion_tokens")
+    if "max_tokens" in result:
+        require(type(result["max_tokens"]) is int and result["max_tokens"] > 0,
+                "max_tokens 必须是正整数")
+
     system: list[str] = []
     developer: list[str] = []
     conversation: list[dict] = []

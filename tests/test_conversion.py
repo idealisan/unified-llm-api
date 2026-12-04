@@ -53,6 +53,26 @@ class TestPrepare(unittest.TestCase):
         self.assertEqual(prepared["tool_choice"], "required")
         self.assertEqual([t["function"]["name"] for t in prepared["tools"]], ["b"])
 
+    def test_max_completion_tokens_is_mapped(self):
+        body = {
+            "model": "m",
+            "messages": [{"role": "user", "content": "hi"}],
+            "max_completion_tokens": 128,
+        }
+        prepared = prepare(validate_chat(body))
+        self.assertEqual(prepared["max_tokens"], 128)
+        self.assertNotIn("max_completion_tokens", prepared)
+
+    def test_rejects_both_token_fields(self):
+        body = {
+            "model": "m",
+            "messages": [{"role": "user", "content": "hi"}],
+            "max_tokens": 10,
+            "max_completion_tokens": 10,
+        }
+        with self.assertRaises(GatewayError):
+            prepare(validate_chat(body))
+
     def test_rejects_empty_messages(self):
         with self.assertRaises(GatewayError):
             validate_chat({"model": "m", "messages": []})
@@ -120,6 +140,8 @@ class TestCatalog(unittest.TestCase):
         self.assertEqual([m["id"] for m in result["data"]], ["m1"])
         model = result["data"][0]
         self.assertEqual(model["object"], "model")
+        self.assertEqual(model["owned_by"], "vllm")
+        self.assertEqual(model["max_model_len"], 100)
         self.assertTrue(model["metadata"]["supports_tools"])
 
     def test_find_model(self):
