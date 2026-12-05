@@ -8,6 +8,7 @@ from aiohttp import web
 
 from .config import MASK, Config, config_from_data
 from .errors import GatewayError, require
+from .profiles import list_profiles
 from .providers import PROVIDERS
 from .upstream import Upstream
 
@@ -54,6 +55,11 @@ PAGE = r"""<!DOCTYPE html>
         <label for="provider">提供商预设</label>
         <select id="provider"></select>
         <div class="hint">选择预设会自动带出默认地址与路径，仍可手动修改。留空为通用模式。</div>
+      </div>
+      <div>
+        <label for="mimic">模仿的服务</label>
+        <select id="mimic" onchange="onMimicChange(true)"></select>
+        <div class="hint" id="mimic-hint">决定默认端口与模型卡 owner；Ollama / LM Studio 原生端点始终可用。</div>
       </div>
       <div>
         <label for="proxy">HTTP 代理</label>
@@ -148,7 +154,15 @@ PAGE = r"""<!DOCTYPE html>
 const $ = id => document.getElementById(id);
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 let presets = {};
+let mimics = {};
 let wbLogin = null;
+
+function onMimicChange(updatePort) {
+  const p = mimics[$('mimic').value];
+  if (!p) return;
+  $('mimic-hint').textContent = (p.description || '') + ' · 默认端口 ' + p.default_port + ' · owner=' + p.model_owner;
+  if (updatePort) $('port').value = p.default_port;
+}
 
 function msg(text, kind) {
   const el = $('msg'); el.textContent = text; el.className = kind || '';
@@ -276,6 +290,7 @@ function collect() {
   });
   return {
     provider: $('provider').value || null,
+    mimic: $('mimic').value || 'vllm',
     base_url: $('base_url').value.trim(),
     headers: headers,
     chat_path: $('chat_path').value.trim(),
@@ -295,6 +310,12 @@ async function load() {
     sel.innerHTML = '<option value="">custom（通用）</option>' +
       Object.keys(presets).map(p => '<option value="'+p+'">'+p+'</option>').join('');
     sel.value = d.provider || '';
+    mimics = d.mimics || {};
+    const msel = $('mimic');
+    msel.innerHTML = Object.keys(mimics).map(p =>
+      '<option value="'+p+'">'+p+'（默认 '+mimics[p].default_port+'）</option>').join('');
+    msel.value = d.mimic || 'vllm';
+    onMimicChange();
     $('base_url').value = d.base_url || '';
     $('chat_path').value = d.chat_path || '';
     $('models_path').value = d.models_path || '';
@@ -334,7 +355,7 @@ async function loadModels() {
     const r = await fetch('/v1/models');
     const d = await r.json();
     $('models').textContent = d.data
-      ? d.data.map(m => m.id + '  max_model_len=' + m.max_model_len).join('\n')
+      ? d.data.map(m => m.id + '  max_model_len=' + m.max_model_len + '  owned_by=' + m.owned_by).join('\n')
       : JSON.stringify(d, null, 2);
   } catch (e) { $('models').textContent = '查询失败: ' + e; }
 }
@@ -408,6 +429,7 @@ def register_admin(app: web.Application, gateway) -> None:
             }
             for name, preset in PROVIDERS.items()
         }
+        data["mimics"] = list_profiles()
         data["config_path"] = str(gateway.store.path) if gateway.store else "config.json"
         data["active_id"] = gateway.active_id
         data["saved"] = _saved_list(gateway)

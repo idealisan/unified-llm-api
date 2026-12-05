@@ -32,6 +32,23 @@
 
 `tencent_cnb` 和通用模式只做格式转换：token 由用户自行放进本地配置的 `Authorization` header。`workbuddy` 额外内置了一套官方账号授权（见下）。
 
+## 对外模仿的服务
+
+同一个网关可以按需模仿三种本地推理服务，客户端选对应模式连过来即可：
+
+| `mimic` | 默认端口 | `/v1/models` 的 `owned_by` | 额外原生端点 |
+| --- | --- | --- | --- |
+| `vllm`（默认） | 8000 | `vllm` | — |
+| `ollama` | 11434 | `library` | `/`、`/api/version`、`/api/tags`、`/api/chat` |
+| `lmstudio` | 1234 | `organization_owner` | `/api/v1/models` |
+
+- OpenAI 兼容的 `/v1/chat/completions`、`/v1/models`、`/v1/models/{id}` 三种模式都提供。
+- Ollama 与 LM Studio 的原生端点**始终注册**，不依赖当前 `mimic`，因此任意模式的客户端都能直接接入。
+- `mimic` 只影响默认端口、模型卡 owner 与健康检查信息；上游地址、鉴权、消息转换仍由 `provider` 适配器决定。
+- 默认端口只在没有显式指定 `port` 时生效；已有配置行里写死的端口不会被自动改写。在 Web UI 切换「模仿的服务」会自动把端口填成对应默认值。
+
+Ollama 原生端点按官方协议返回：`/api/tags` 给出 `models` 列表，`/api/chat` 支持流式 NDJSON 与非流式 JSON（含 `thinking`、`tool_calls`、`done` / `done_reason`、token 统计）。LM Studio 的 `/api/v1/models` 按官方 `models[]` 结构返回模型能力与上下文信息。
+
 ## WorkBuddy 账号授权
 
 `workbuddy` 适配器支持参考仓库那套官方授权流程（仅此适配器）：
@@ -53,7 +70,11 @@
 | `POST /v1/chat/completions` | OpenAI Chat Completions 对话接口，支持流式与非流式 | `/v2/chat/completions` |
 | `GET /v1/models` | OpenAI 模型列表 | `/v3/config` |
 | `GET /v1/models/{model_id}` | 查询单个模型 | `/v3/config` |
-| `GET /health` | 健康检查 | — |
+| `GET /health` | 健康检查（含 `mimic` / `provider` 信息） | — |
+| `GET /api/tags` | Ollama 原生模型列表 | 同 `/v1/models` |
+| `POST /api/chat` | Ollama 原生对话（流式 NDJSON / 非流式 JSON） | `/v2/chat/completions` |
+| `GET /api/version`、`GET /` | Ollama 版本与存活性探针 | — |
+| `GET /api/v1/models` | LM Studio 原生模型列表 | 同 `/v1/models` |
 
 ### 消息格式转换
 
@@ -84,8 +105,9 @@
 
 ```bash
 ./start.sh
-# 可透传参数：./start.sh --host 0.0.0.0 --port 8000
-# 也可指定配置：./start.sh --config /path/to/config.json
+# 模仿 LM Studio（自动用 1234 端口）：./start.sh --mimic lmstudio
+# 模仿 Ollama（自动用 11434 端口）：./start.sh --mimic ollama
+# 其他参数：./start.sh --host 0.0.0.0 --port 8000 --config /path/to/config.json
 ```
 
 手动启动：
@@ -97,9 +119,9 @@ pip install -r requirements.txt
 python -m unify_llm_api
 ```
 
-默认监听 `127.0.0.1:8000`（与 vLLM OpenAI 兼容服务默认端口一致，方便兼容测试）。启动后打开 **http://127.0.0.1:8000/ui/** 即可用网页管理配置，无需手写 `config.json`。
+默认模仿 vLLM，监听 `127.0.0.1:8000`。启动后打开 **http://127.0.0.1:8000/ui/** 即可用网页管理配置，无需手写 `config.json`。
 
-对外接口对齐 vLLM 的 OpenAI 兼容模式：`/v1/chat/completions`、`/v1/models`、`/v1/models/{id}`。客户端选择 vLLM / OpenAI 兼容模式并指向本网关即可。
+用 `--mimic` 或管理界面的「模仿的服务」下拉框切换目标：vLLM(8000) / Ollama(11434) / LM Studio(1234)。端口也可单独用 `--port` 覆盖。
 
 ## 配置
 
@@ -120,6 +142,7 @@ configs
 ```json
 {
   "provider": "tencent_cnb",
+  "mimic": "vllm",
   "headers": {
     "Authorization": "Bearer your-token-here"
   },
@@ -131,7 +154,8 @@ configs
 }
 ```
 
-- `provider`：内置提供商预设名。当前支持 `tencent_cnb`（腾讯云原生构建）。预设提供该上游的 `base_url`、`chat_path`、`models_path` 及 IDE 风格固定 header，本地配置只需提供鉴权 token。不填则按通用模式，需自行给出 `base_url` 等字段。
+- `provider`：内置提供商预设名。当前支持 `tencent_cnb`（腾讯云原生构建）与 `workbuddy`。预设提供该上游的 `base_url`、`chat_path`、`models_path` 及 IDE 风格固定 header，本地配置只需提供鉴权 token。不填则按通用模式，需自行给出 `base_url` 等字段。
+- `mimic`：对外模仿的服务，可选 `vllm`（默认）、`ollama`、`lmstudio`。决定默认端口与模型卡 `owned_by`；原生端点始终可用。
 - `headers`：**自定义请求头**，按需填写，同名项会覆盖预设值。若上游不使用标准 Bearer Token，可在这里放任意鉴权头（如 `X-Api-Key`）。网关不做任何鉴权处理。
 - `base_url` / `chat_path` / `models_path`：通用模式下手动指定上游地址与接口路径。
 - `timeout`：上游请求超时（秒）。
@@ -146,7 +170,7 @@ configs
 
 代理只作用于网关发往上游的请求，不影响客户端访问网关本身。
 
-环境变量：`UNIFY_CONFIG_DB`、`UNIFY_CONFIG`（旧配置迁移路径）、`UNIFY_PROVIDER`、`UNIFY_BASE_URL`、`UNIFY_HEADERS`（JSON 字符串）、`UNIFY_CHAT_PATH`、`UNIFY_MODELS_PATH`、`UNIFY_TIMEOUT`、`UNIFY_HOST`、`UNIFY_PORT`、`UNIFY_PROXY`、`UNIFY_TRUST_ENV_PROXY`。
+环境变量：`UNIFY_CONFIG_DB`、`UNIFY_CONFIG`（旧配置迁移路径）、`UNIFY_PROVIDER`、`UNIFY_MIMIC`、`UNIFY_BASE_URL`、`UNIFY_HEADERS`（JSON 字符串）、`UNIFY_CHAT_PATH`、`UNIFY_MODELS_PATH`、`UNIFY_TIMEOUT`、`UNIFY_HOST`、`UNIFY_PORT`、`UNIFY_PROXY`、`UNIFY_TRUST_ENV_PROXY`。
 
 命令行也可覆盖监听地址和数据库路径：
 
@@ -156,7 +180,7 @@ python -m unify_llm_api --host 0.0.0.0 --port 8000 --db providers_configuration.
 
 ## Web 管理界面
 
-打开 `http://127.0.0.1:8000/ui/`，可以在浏览器里编辑提供商预设、上游地址、接口路径、自定义请求头、HTTP 代理等，**保存后立即生效**（无需重启）。
+打开 `http://127.0.0.1:8000/ui/`，可以在浏览器里编辑模仿的服务、提供商预设、上游地址、接口路径、自定义请求头、HTTP 代理等，**保存后立即生效**（无需重启）。切换「模仿的服务」会自动填入对应默认端口。
 
 - 敏感请求头（Authorization / token / api-key 等）读取时显示为 `********`，不修改就保留原值。
 - 「测试上游连接」按钮会用当前表单配置请求模型列表接口，返回发现的模型数量。
@@ -201,6 +225,23 @@ curl http://127.0.0.1:8000/v1/models
 ```
 
 任何 OpenAI SDK 只需把 `base_url` 指向 `http://127.0.0.1:8000/v1` 即可接入。
+
+Ollama 客户端（把 `OLLAMA_HOST` 指向网关即可，无需改代码）：
+
+```bash
+OLLAMA_HOST=http://127.0.0.1:11434 ollama run hy4flash-free "你好"
+curl http://127.0.0.1:11434/api/tags
+curl http://127.0.0.1:11434/api/chat -d '{"model":"hy4flash-free","messages":[{"role":"user","content":"你好"}],"stream":false}'
+```
+
+LM Studio 模式（OpenAI 兼容）：
+
+```bash
+curl http://127.0.0.1:1234/v1/models
+curl http://127.0.0.1:1234/api/v1/models
+curl http://127.0.0.1:1234/v1/chat/completions -H "Content-Type: application/json" \
+  -d '{"model":"hy4flash-free","messages":[{"role":"user","content":"你好"}]}'
+```
 
 ## OpenCode 接入（vLLM 兼容模式）
 
@@ -247,6 +288,7 @@ unify-llm-api/
 │   ├── admin.py             # Web 管理界面与配置 API
 │   ├── storage.py           # SQLite 两列配置存储
 │   ├── auth_workbuddy.py    # WorkBuddy 授权与令牌维护
+│   ├── profiles.py          # vLLM / Ollama / LM Studio 模仿画像与原生协议转换
 │   └── providers/           # 提供商适配器
 │       ├── base.py          # ProviderAdapter 抽象基类
 │       ├── tencent_cnb.py   # 腾讯云原生构建 CNB 适配器
@@ -259,7 +301,8 @@ unify-llm-api/
     ├── test_admin.py        # 管理界面与配置 API 测试
     ├── test_storage.py      # SQLite 存储测试
     ├── test_adapters.py     # 适配器抽象与注册表测试
-    └── test_auth_workbuddy.py # WorkBuddy 授权流程测试
+    ├── test_auth_workbuddy.py # WorkBuddy 授权流程测试
+    └── test_profiles.py     # 模仿画像与 Ollama / LM Studio 原生端点测试
 ```
 
 ## 测试
@@ -288,6 +331,7 @@ python -m unittest discover -s tests -v
 - [x] ProviderAdapter 抽象基类与适配器注册表
 - [x] WorkBuddy 官方 API 适配器（含动态 X-Domain）
 - [x] WorkBuddy 官方账号授权与令牌刷新（数据存于配置行 JSON）
+- [x] 多服务模仿画像：vLLM / Ollama / LM Studio（端口、模型卡、原生端点）
 - [ ] OpenAI Responses API 适配
 - [ ] Anthropic Messages API 适配
 - [ ] 其他模型提供商适配

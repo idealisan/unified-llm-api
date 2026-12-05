@@ -11,9 +11,10 @@ from aiohttp import web
 
 from . import __version__
 from .auth_workbuddy import WorkBuddyAuth
-from .catalog import find_model
 from .config import Config, load_stored_config
 from .errors import GatewayError, require
+from .profiles import (OllamaChatEncoder, get_profile, lmstudio_models,
+                       ollama_models, ollama_to_openai)
 from .protocol import Accumulator, iter_chunks, validate_chat
 from .providers import get_adapter
 from .storage import DEFAULT_DB_PATH, ConfigStore
@@ -42,6 +43,7 @@ class Gateway:
     def __init__(self, config: Config, store: ConfigStore | None = None):
         self.config = config
         self.adapter = get_adapter(config.provider)
+        self.profile = get_profile(config.mimic)
         self.store = store
         active = store.active() if store is not None else None
         self.active_id = active["id"] if active else None
@@ -64,12 +66,13 @@ class Gateway:
         await self.upstream.close()
         self.config = config
         self.adapter = get_adapter(config.provider)
+        self.profile = get_profile(config.mimic)
         self.auth = self._make_auth(config)
         self.upstream = Upstream(config, self.adapter, self.auth)
         await self.upstream.start()
 
     async def health(self, _req: web.Request) -> web.Response:
-        return jresponse({
+        return jresponse(self.profile.health({
             "status": "ok",
             "version": __version__,
             "implementation": "python",
@@ -77,43 +80,55 @@ class Gateway:
             "upstream": "user-provided",
             "auth": "not-handled",
             "capabilities": {"chat_completions": True, "models": True, "streaming": True},
-        })
+        }))
+
+    async def _products(self) -> dict:
+        """拉取上游模型配置并按当前画像生成 OpenAI 模型列表。"""
+        product = await self.upstream.get_json(self.config.models_path)
+        return self.profile.apply_models(self.adapter.to_openai_models(product))
 
     async def models(self, _req: web.Request) -> web.Response:
-        product = await self.upstream.get_json(self.config.models_path)
-        return jresponse(self.adapter.to_openai_models(product))
+        return jresponse(await self._products())
 
     async def model(self, req: web.Request) -> web.Response:
         model_id = req.match_info["model_id"]
-        product = await self.upstream.get_json(self.config.models_path)
-        found = find_model(product, model_id)
+        found = next((item for item in (await self._products())["data"]
+                      if item["id"] == model_id), None)
         require(found is not None, f"模型不存在: {model_id}", 404, "model_not_found")
         return jresponse(found)
 
-    async def chat_completions(self, req: web.Request) -> web.Response:
+    @staticmethod
+    async def _read_json(req: web.Request) -> dict:
         try:
             raw = await req.json()
         except (ValueError, UnicodeError) as exc:
             raise GatewayError(400, "请求体不是合法 JSON", "invalid_json") from exc
+        require(isinstance(raw, dict), "请求体必须是 JSON 对象", 400, "invalid_json")
+        return raw
 
-        chat = validate_chat(copy.deepcopy(raw))
+    async def _chunks(self, chat: dict, model: str):
+        """上游流式响应 -> 统一的 OpenAI chunk 流；所有客户端协议共用。"""
         upstream_body = self.adapter.prepare_request(chat)
-        response_model = chat["model"]
-        upstream_response = await self.upstream.post_stream(self.config.chat_path, upstream_body)
-
+        response = await self.upstream.post_stream(self.config.chat_path, upstream_body)
         try:
-            if chat.get("stream"):
-                return await self._stream(req, upstream_response, response_model, chat, raw)
-            accumulator = Accumulator(response_model)
-            async for chunk in iter_chunks(upstream_response, self.adapter.normalize_chunk):
-                chunk["model"] = response_model
-                accumulator.add(chunk)
-            return jresponse(accumulator.finish())
+            async for chunk in iter_chunks(response, self.adapter.normalize_chunk):
+                chunk["model"] = model
+                yield chunk
         finally:
-            upstream_response.release()
+            response.release()
 
-    async def _stream(self, req: web.Request, upstream_response, model: str,
-                      chat: dict, raw: dict) -> web.StreamResponse:
+    async def chat_completions(self, req: web.Request) -> web.Response:
+        raw = await self._read_json(req)
+        chat = validate_chat(copy.deepcopy(raw))
+        model = chat["model"]
+        if chat.get("stream"):
+            return await self._openai_stream(req, self._chunks(chat, model), raw)
+        accumulator = Accumulator(model)
+        async for chunk in self._chunks(chat, model):
+            accumulator.add(chunk)
+        return jresponse(accumulator.finish())
+
+    async def _openai_stream(self, req: web.Request, chunks, raw: dict) -> web.StreamResponse:
         stream = web.StreamResponse(headers={
             "Content-Type": "text/event-stream; charset=utf-8",
             "Cache-Control": "no-cache, no-transform",
@@ -127,8 +142,7 @@ class Gateway:
             await stream.write(("data: " + data + "\n\n").encode())
 
         try:
-            async for chunk in iter_chunks(upstream_response, self.adapter.normalize_chunk):
-                chunk["model"] = model
+            async for chunk in chunks:
                 if chunk.get("choices") or (include_usage and chunk.get("usage")):
                     await emit(chunk)
             await emit("[DONE]")
@@ -138,6 +152,55 @@ class Gateway:
                                 json.dumps(error.body(), ensure_ascii=False) + "\n\n").encode())
         await stream.write_eof()
         return stream
+
+    # -- Ollama 原生端点 -----------------------------------------------------
+
+    async def ollama_root(self, _req: web.Request) -> web.Response:
+        return web.Response(text="Ollama is running", content_type="text/plain")
+
+    async def ollama_version(self, _req: web.Request) -> web.Response:
+        return jresponse({"version": self.profile.version or "0.0.0"})
+
+    async def ollama_tags(self, _req: web.Request) -> web.Response:
+        return jresponse(ollama_models(await self._products()))
+
+    @staticmethod
+    async def _write_ndjson(stream: web.StreamResponse, payload: dict) -> None:
+        await stream.write((json.dumps(payload, ensure_ascii=False) + "\n").encode())
+
+    async def ollama_chat(self, req: web.Request) -> web.Response:
+        raw = await self._read_json(req)
+        chat = validate_chat(ollama_to_openai(raw))
+        model = chat["model"]
+        encoder = OllamaChatEncoder(model)
+
+        if not raw.get("stream", True):
+            async for chunk in self._chunks(chat, model):
+                encoder.add(chunk)
+            return jresponse(encoder.finish_frame(full=True))
+
+        stream = web.StreamResponse(headers={
+            "Content-Type": "application/x-ndjson; charset=utf-8",
+            "Cache-Control": "no-cache, no-transform",
+            "X-Accel-Buffering": "no",
+        })
+        await stream.prepare(req)
+        try:
+            async for chunk in self._chunks(chat, model):
+                frame = encoder.add(chunk)
+                if frame is not None:
+                    await self._write_ndjson(stream, frame)
+            await self._write_ndjson(stream, encoder.finish_frame())
+        except Exception as exc:
+            error = as_gateway_error(exc)
+            await self._write_ndjson(stream, {"error": error.body()["error"]})
+        await stream.write_eof()
+        return stream
+
+    # -- LM Studio 原生端点 --------------------------------------------------
+
+    async def lmstudio_models(self, _req: web.Request) -> web.Response:
+        return jresponse(lmstudio_models(await self._products()))
 
 
 def create_app(config: Config | None = None, db_path: str | None = None) -> web.Application:
@@ -159,10 +222,20 @@ def create_app(config: Config | None = None, db_path: str | None = None) -> web.
             return jresponse(error.body(), error.status)
 
     app = web.Application(middlewares=[errors], client_max_size=16 * 1024 * 1024)
+    # OpenAI / vLLM / LM Studio 通用接口
     app.router.add_get("/health", gateway.health)
     app.router.add_post("/v1/chat/completions", gateway.chat_completions)
     app.router.add_get("/v1/models", gateway.models)
     app.router.add_get("/v1/models/{model_id}", gateway.model)
+
+    # Ollama 原生端点（任何画像下都可用，方便客户端直接用 Ollama 模式接入）
+    app.router.add_get("/", gateway.ollama_root)
+    app.router.add_get("/api/version", gateway.ollama_version)
+    app.router.add_get("/api/tags", gateway.ollama_tags)
+    app.router.add_post("/api/chat", gateway.ollama_chat)
+
+    # LM Studio 原生模型列表
+    app.router.add_get("/api/v1/models", gateway.lmstudio_models)
 
     from .admin import register_admin
     register_admin(app, gateway)

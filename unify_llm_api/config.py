@@ -13,6 +13,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from .errors import GatewayError, require
+from .profiles import get_profile
 from .providers import get_adapter
 from .storage import DEFAULT_DB_PATH, ConfigStore, ensure_store
 
@@ -47,6 +48,8 @@ def _mask_extras(extras: dict) -> dict:
 class Config:
     base_url: str
     provider: str | None = None
+    # 对外模仿的本地服务：vllm / ollama / lmstudio。
+    mimic: str = "vllm"
     headers: dict[str, str] = field(default_factory=dict)
     chat_path: str = DEFAULT_CHAT_PATH
     models_path: str = DEFAULT_MODELS_PATH
@@ -59,6 +62,7 @@ class Config:
     extras: dict = field(default_factory=dict)
 
     def __post_init__(self) -> None:
+        get_profile(self.mimic)  # 校验模仿服务名
         parsed = urlsplit(self.base_url)
         require(parsed.scheme in ("http", "https") and bool(parsed.netloc),
                 "base_url 必须是合法的 http(s) 地址", 500, "invalid_config")
@@ -97,6 +101,7 @@ class Config:
         headers = _masked_headers(self.headers) if mask_secrets else dict(self.headers)
         result = {
             "provider": self.provider,
+            "mimic": self.mimic,
             "base_url": self.base_url,
             "headers": headers,
             "chat_path": self.chat_path,
@@ -131,6 +136,8 @@ def config_from_data(data: dict, *, apply_env: bool = True) -> Config:
 
     provider = pick("UNIFY_PROVIDER", "provider")
     preset = get_adapter(provider).default_config()
+    mimic = pick("UNIFY_MIMIC", "mimic", "vllm")
+    profile = get_profile(mimic)
 
     headers_raw = pick("UNIFY_HEADERS", "headers", {})
     if isinstance(headers_raw, str):
@@ -148,7 +155,7 @@ def config_from_data(data: dict, *, apply_env: bool = True) -> Config:
             500, "invalid_config")
 
     try:
-        port = int(pick("UNIFY_PORT", "port", 8000))
+        port = int(pick("UNIFY_PORT", "port", profile.default_port))
         timeout = float(pick("UNIFY_TIMEOUT", "timeout", 120))
     except (TypeError, ValueError) as exc:
         raise GatewayError(500, f"port/timeout 配置无效: {exc}", "invalid_config") from exc
@@ -161,13 +168,14 @@ def config_from_data(data: dict, *, apply_env: bool = True) -> Config:
         trust_env_raw = lowered in ("1", "true", "yes", "on")
 
     known = {
-        "provider", "base_url", "headers", "chat_path", "models_path",
+        "provider", "mimic", "base_url", "headers", "chat_path", "models_path",
         "timeout", "host", "port", "proxy", "trust_env_proxy", "active",
     }
     return Config(
         base_url=base_url,
         headers=headers,
         provider=provider,
+        mimic=mimic,
         chat_path=pick("UNIFY_CHAT_PATH", "chat_path", (preset or {}).get("chat_path", DEFAULT_CHAT_PATH)),
         models_path=pick("UNIFY_MODELS_PATH", "models_path", (preset or {}).get("models_path", DEFAULT_MODELS_PATH)),
         timeout=timeout,

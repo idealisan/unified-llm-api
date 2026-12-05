@@ -1,5 +1,6 @@
 {
   "provider": "tencent_cnb",
+  "mimic": "vllm",
   "headers": {
     "Authorization": "Bearer your-token-here"
   },

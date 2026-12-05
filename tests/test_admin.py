@@ -59,6 +59,8 @@ class TestAdmin(unittest.IsolatedAsyncioTestCase):
         data = await resp.json()
         self.assertEqual(data["headers"]["Authorization"], MASK)
         self.assertIn("tencent_cnb", data["providers"])
+        self.assertEqual(data["mimic"], "vllm")
+        self.assertEqual(data["mimics"]["ollama"]["default_port"], 11434)
 
     async def test_post_config_saves_and_reloads(self) -> None:
         resp = await self.client.post("/api/config", json={
@@ -75,6 +77,16 @@ class TestAdmin(unittest.IsolatedAsyncioTestCase):
         rows = self.store.all()
         self.assertEqual(len(rows), 1)  # 保存只更新原行，不新增
         self.assertEqual(rows[0]["config"]["headers"]["Authorization"], "Bearer updated")
+
+    async def test_save_mimic_changes_profile(self) -> None:
+        current = await (await self.client.get("/api/config")).json()
+        current["mimic"] = "ollama"
+        current["port"] = 11434
+        resp = await self.client.post("/api/config", json=current)
+        self.assertTrue((await resp.json())["ok"])
+        self.assertEqual((await (await self.client.get("/health")).json())["mimic"], "ollama")
+        models = await (await self.client.get("/v1/models")).json()
+        self.assertEqual(models["data"][0]["owned_by"], "library")
 
     async def test_masked_value_keeps_original(self) -> None:
         resp = await self.client.post("/api/config", json={

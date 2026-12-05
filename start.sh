@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # 在 macOS / Linux 上一键启动 unify-llm-api。
-# 用法：./start.sh [--host 127.0.0.1] [--port 8000] [--config 路径]
+# 用法：./start.sh [--mimic vllm|ollama|lmstudio] [--host 127.0.0.1] [--port 8000]
+# --mimic 会按服务自动选默认端口（vLLM 8000 / Ollama 11434 / LM Studio 1234）。
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

@@ -1,0 +1,205 @@
+"""模仿画像与 Ollama / LM Studio 原生端点测试。"""
+
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
+
+from unify_llm_api.config import Config, config_from_data
+from unify_llm_api.errors import GatewayError
+from unify_llm_api.profiles import (OllamaChatEncoder, get_profile,
+                                    list_profiles, lmstudio_models,
+                                    ollama_models, ollama_to_openai)
+from unify_llm_api.server import create_app
+
+
+def _sse(chunk: dict) -> bytes:
+    return ("data: " + json.dumps(chunk) + "\n\n").encode()
+
+
+async def upstream_chat(req: web.Request) -> web.Response:
+    body = await req.json()
+    assert body["stream"] is True
+    resp = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
+    await resp.prepare(req)
+    await resp.write(_sse({"choices": [{"index": 0, "delta": {
+        "reasoning_content": "嗯"}, "finish_reason": None}]}))
+    for text in ("hel", "lo"):
+        await resp.write(_sse({"choices": [{"index": 0, "delta": {
+            "content": text}, "finish_reason": None}]}))
+    await resp.write(_sse({
+        "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+        "usage": {"prompt_tokens": 3, "completion_tokens": 5},
+    }))
+    await resp.write(b"data: [DONE]\n\n")
+    await resp.write_eof()
+    return resp
+
+
+async def upstream_models(_req: web.Request) -> web.Response:
+    return web.json_response({
+        "agents": [{"name": "craft", "models": ["m1"]}],
+        "availableModels": ["m1"],
+        "models": [{
+            "id": "m1", "name": "Model 1", "maxInputTokens": 8192,
+            "supportsToolCall": True, "supportsImages": False,
+        }],
+    })
+
+
+class TestProfiles(unittest.TestCase):
+    def test_registry(self) -> None:
+        profiles = list_profiles()
+        self.assertEqual(set(profiles), {"vllm", "ollama", "lmstudio"})
+        self.assertEqual(profiles["vllm"]["default_port"], 8000)
+        self.assertEqual(profiles["ollama"]["default_port"], 11434)
+        self.assertEqual(profiles["lmstudio"]["default_port"], 1234)
+        self.assertEqual(get_profile(None).name, "vllm")
+        with self.assertRaises(GatewayError):
+            get_profile("unknown")
+
+    def test_apply_models(self) -> None:
+        payload = {"data": [{"id": "m1", "owned_by": "user"}]}
+        self.assertEqual(get_profile("ollama").apply_models(payload)["data"][0]["owned_by"],
+                         "library")
+        self.assertEqual(get_profile("vllm").apply_models(payload)["data"][0]["owned_by"],
+                         "vllm")
+
+    def test_health_fields(self) -> None:
+        health = get_profile("ollama").health({"status": "ok"})
+        self.assertEqual(health["mimic"], "ollama")
+        self.assertEqual(health["mimic_default_port"], 11434)
+        self.assertEqual(health["mimic_version"], "0.5.1")
+
+    def test_config_mimic_and_default_port(self) -> None:
+        base = config_from_data({"base_url": "http://example.com"})
+        self.assertEqual((base.mimic, base.port), ("vllm", 8000))
+        lm = config_from_data({"base_url": "http://example.com", "mimic": "lmstudio"})
+        self.assertEqual((lm.mimic, lm.port), ("lmstudio", 1234))
+        explicit = config_from_data({"base_url": "http://example.com",
+                                     "mimic": "ollama", "port": 9999})
+        self.assertEqual(explicit.port, 9999)
+        self.assertEqual(config_from_data({"base_url": "http://example.com",
+                                           "mimic": "ollama"}).to_dict()["mimic"], "ollama")
+        with self.assertRaises(GatewayError):
+            Config(base_url="http://example.com", mimic="nope")
+
+    def test_ollama_request_conversion(self) -> None:
+        result = ollama_to_openai({
+            "model": "m1",
+            "messages": [{"role": "user", "content": "hi", "thinking": "ok"}],
+            "format": "json",
+            "options": {"temperature": 0.5, "num_predict": 128},
+        })
+        self.assertEqual(result["model"], "m1")
+        self.assertEqual(result["messages"][0]["reasoning_content"], "ok")
+        self.assertEqual(result["response_format"], {"type": "json_object"})
+        self.assertEqual(result["temperature"], 0.5)
+        self.assertEqual(result["max_tokens"], 128)
+
+    def test_ollama_encoder(self) -> None:
+        encoder = OllamaChatEncoder("m1")
+        first = encoder.add({"choices": [{"index": 0, "delta": {"content": "hi"},
+                                          "finish_reason": None}]})
+        self.assertEqual(first["message"]["content"], "hi")
+        self.assertFalse(first["done"])
+        self.assertIsNone(encoder.add({"choices": [{"index": 0, "delta": {},
+                                                   "finish_reason": None}]}))
+        encoder.add({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+                     "usage": {"prompt_tokens": 2, "completion_tokens": 1}})
+        done = encoder.finish_frame()
+        self.assertTrue(done["done"])
+        self.assertEqual(done["message"]["content"], "")
+        self.assertEqual(done["done_reason"], "stop")
+        self.assertEqual(done["prompt_eval_count"], 2)
+        full = encoder.finish_frame(full=True)
+        self.assertEqual(full["message"]["content"], "hi")
+
+    def test_native_model_lists(self) -> None:
+        openai = {"data": [{"id": "m1", "owned_by": "vllm", "max_model_len": 8192,
+                            "metadata": {"name": "Model 1", "supports_tools": True}}]}
+        tags = ollama_models(openai)
+        self.assertEqual(tags["models"][0]["name"], "m1")
+        self.assertEqual(len(tags["models"][0]["digest"]), 64)
+        lm = lmstudio_models(openai)
+        self.assertEqual(lm["models"][0]["key"], "m1")
+        self.assertEqual(lm["models"][0]["loaded_instances"][0]["config"]["context_length"],
+                         8192)
+
+
+class TestNativeEndpoints(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        upstream = web.Application()
+        upstream.router.add_post("/v2/chat/completions", upstream_chat)
+        upstream.router.add_get("/v3/config", upstream_models)
+        self.upstream = TestClient(TestServer(upstream))
+        await self.upstream.start_server()
+
+        self.tmp = tempfile.TemporaryDirectory()
+        db_path = str(Path(self.tmp.name) / "providers.db")
+        config = Config(base_url=str(self.upstream.make_url("")), mimic="ollama")
+        self.client = TestClient(TestServer(create_app(config, db_path)))
+        await self.client.start_server()
+
+    async def asyncTearDown(self) -> None:
+        await self.client.close()
+        await self.upstream.close()
+        self.tmp.cleanup()
+
+    async def test_health_reports_mimic(self) -> None:
+        data = await (await self.client.get("/health")).json()
+        self.assertEqual(data["mimic"], "ollama")
+        self.assertEqual(data["mimic_default_port"], 11434)
+
+    async def test_openai_models_use_profile_owner(self) -> None:
+        data = await (await self.client.get("/v1/models")).json()
+        self.assertEqual(data["data"][0]["owned_by"], "library")
+
+    async def test_ollama_tags(self) -> None:
+        data = await (await self.client.get("/api/tags")).json()
+        self.assertEqual(data["models"][0]["model"], "m1")
+
+    async def test_ollama_version_and_root(self) -> None:
+        self.assertEqual((await (await self.client.get("/api/version")).json())["version"],
+                         "0.5.1")
+        self.assertIn("running", await (await self.client.get("/")).text())
+
+    async def test_lmstudio_models(self) -> None:
+        data = await (await self.client.get("/api/v1/models")).json()
+        self.assertEqual(data["models"][0]["display_name"], "Model 1")
+
+    async def test_ollama_chat_non_streaming(self) -> None:
+        resp = await self.client.post("/api/chat", json={
+            "model": "m1", "messages": [{"role": "user", "content": "hi"}],
+            "stream": False,
+        })
+        self.assertEqual(resp.status, 200)
+        data = await resp.json()
+        self.assertEqual(data["message"]["content"], "hello")
+        self.assertEqual(data["message"]["thinking"], "嗯")
+        self.assertTrue(data["done"])
+        self.assertEqual(data["done_reason"], "stop")
+        self.assertEqual(data["prompt_eval_count"], 3)
+        self.assertEqual(data["eval_count"], 5)
+
+    async def test_ollama_chat_streaming(self) -> None:
+        resp = await self.client.post("/api/chat", json={
+            "model": "m1", "messages": [{"role": "user", "content": "hi"}],
+            "stream": True,
+        })
+        self.assertEqual(resp.status, 200)
+        self.assertIn("ndjson", resp.headers["Content-Type"])
+        frames = [json.loads(line) for line in (await resp.text()).splitlines() if line]
+        self.assertTrue(any(f["message"].get("thinking") == "嗯" for f in frames))
+        self.assertEqual("".join(f["message"].get("content", "") for f in frames), "hello")
+        self.assertTrue(frames[-1]["done"])
+        self.assertEqual(frames[-1]["message"]["content"], "")
+
+
+if __name__ == "__main__":
+    unittest.main()
