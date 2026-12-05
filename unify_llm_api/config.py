@@ -54,6 +54,8 @@ class Config:
     chat_path: str = DEFAULT_CHAT_PATH
     models_path: str = DEFAULT_MODELS_PATH
     timeout: float = 120.0
+    # 可选的上下文窗口上限：模型卡里的上下文参数不会超过这个值。
+    max_context_tokens: int | None = None
     host: str = "127.0.0.1"
     port: int = 8000
     proxy: str | None = None
@@ -77,6 +79,9 @@ class Config:
                     "headers 的键和值都必须是字符串", 500, "invalid_config")
         require(isinstance(self.timeout, (int, float)) and self.timeout > 0,
                 "timeout 必须是正数", 500, "invalid_config")
+        require(self.max_context_tokens is None or
+                (type(self.max_context_tokens) is int and self.max_context_tokens > 0),
+                "max_context_tokens 必须是正整数", 500, "invalid_config")
         require(isinstance(self.port, int) and 0 < self.port < 65536,
                 "port 必须是 1-65535 的整数", 500, "invalid_config")
         if self.proxy is not None:
@@ -107,6 +112,7 @@ class Config:
             "chat_path": self.chat_path,
             "models_path": self.models_path,
             "timeout": self.timeout,
+            "max_context_tokens": self.max_context_tokens,
             "host": self.host,
             "port": self.port,
             "proxy": self.proxy,
@@ -160,6 +166,15 @@ def config_from_data(data: dict, *, apply_env: bool = True) -> Config:
     except (TypeError, ValueError) as exc:
         raise GatewayError(500, f"port/timeout 配置无效: {exc}", "invalid_config") from exc
 
+    max_context_raw = pick("UNIFY_MAX_CONTEXT_TOKENS", "max_context_tokens")
+    if max_context_raw is None or max_context_raw == "":
+        max_context_tokens = None
+    else:
+        try:
+            max_context_tokens = int(max_context_raw)
+        except (TypeError, ValueError) as exc:
+            raise GatewayError(500, f"max_context_tokens 配置无效: {exc}", "invalid_config") from exc
+
     trust_env_raw = pick("UNIFY_TRUST_ENV_PROXY", "trust_env_proxy", False)
     if isinstance(trust_env_raw, str):
         lowered = trust_env_raw.strip().lower()
@@ -169,7 +184,7 @@ def config_from_data(data: dict, *, apply_env: bool = True) -> Config:
 
     known = {
         "provider", "mimic", "base_url", "headers", "chat_path", "models_path",
-        "timeout", "host", "port", "proxy", "trust_env_proxy", "active",
+        "timeout", "max_context_tokens", "host", "port", "proxy", "trust_env_proxy", "active",
     }
     return Config(
         base_url=base_url,
@@ -179,6 +194,7 @@ def config_from_data(data: dict, *, apply_env: bool = True) -> Config:
         chat_path=pick("UNIFY_CHAT_PATH", "chat_path", (preset or {}).get("chat_path", DEFAULT_CHAT_PATH)),
         models_path=pick("UNIFY_MODELS_PATH", "models_path", (preset or {}).get("models_path", DEFAULT_MODELS_PATH)),
         timeout=timeout,
+        max_context_tokens=max_context_tokens,
         host=pick("UNIFY_HOST", "host", "127.0.0.1"),
         port=port,
         proxy=pick("UNIFY_PROXY", "proxy"),

@@ -75,6 +75,11 @@ PAGE = r"""<!DOCTYPE html>
         <input id="timeout" type="number" min="1" step="1">
       </div>
       <div>
+        <label for="max_context_tokens">最大上下文 Token</label>
+        <input id="max_context_tokens" type="number" min="1" step="1" placeholder="留空不限制">
+        <div class="hint">限制后模型卡的 max_model_len / max_input_tokens 不超过该值，可缩小窗口、节省费用。</div>
+      </div>
+      <div>
         <label for="chat_path">对话接口路径</label>
         <input id="chat_path" type="text">
       </div>
@@ -296,6 +301,7 @@ function collect() {
     chat_path: $('chat_path').value.trim(),
     models_path: $('models_path').value.trim(),
     timeout: Number($('timeout').value),
+    max_context_tokens: $('max_context_tokens').value === '' ? null : Number($('max_context_tokens').value),
     proxy: $('proxy').value.trim() || null,
     trust_env_proxy: $('trust_env_proxy').checked,
     host: $('host').value.trim(),
@@ -320,6 +326,7 @@ async function load() {
     $('chat_path').value = d.chat_path || '';
     $('models_path').value = d.models_path || '';
     $('timeout').value = d.timeout || 120;
+    $('max_context_tokens').value = d.max_context_tokens || '';
     $('proxy').value = d.proxy || '';
     $('trust_env_proxy').checked = !!d.trust_env_proxy;
     $('host').value = d.host || '127.0.0.1';

@@ -11,6 +11,7 @@ from aiohttp import web
 
 from . import __version__
 from .auth_workbuddy import WorkBuddyAuth
+from .catalog import clamp_context
 from .config import Config, load_stored_config
 from .errors import GatewayError, require
 from .profiles import (OllamaChatEncoder, get_profile, lmstudio_models,
@@ -85,7 +86,9 @@ class Gateway:
     async def _products(self) -> dict:
         """拉取上游模型配置并按当前画像生成 OpenAI 模型列表。"""
         product = await self.upstream.get_json(self.config.models_path)
-        return self.profile.apply_models(self.adapter.to_openai_models(product))
+        models = self.adapter.to_openai_models(product)
+        clamp_context(models, self.config.max_context_tokens)
+        return self.profile.apply_models(models)
 
     async def models(self, _req: web.Request) -> web.Response:
         return jresponse(await self._products())

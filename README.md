@@ -149,6 +149,7 @@ configs
   "proxy": "http://127.0.0.1:3030",
   "trust_env_proxy": false,
   "timeout": 120,
+  "max_context_tokens": 32000,
   "host": "127.0.0.1",
   "port": 8000
 }
@@ -159,7 +160,12 @@ configs
 - `headers`：**自定义请求头**，按需填写，同名项会覆盖预设值。若上游不使用标准 Bearer Token，可在这里放任意鉴权头（如 `X-Api-Key`）。网关不做任何鉴权处理。
 - `base_url` / `chat_path` / `models_path`：通用模式下手动指定上游地址与接口路径。
 - `timeout`：上游请求超时（秒）。
+- `max_context_tokens`：可选的上下文窗口上限（正整数，`null` 表示不限制）。设置后，模型列表里的 `max_model_len`、`metadata.max_input_tokens` 与 `context_lengths` 都不会超过该值；Ollama / LM Studio 原生列表同步受限。用于主动缩小窗口、降低资源占用与费用。
 - `host` / `port`：网关监听地址，默认 `8000`。
+
+### 限制上下文窗口
+
+在管理界面的「最大上下文 Token」或配置的 `max_context_tokens` 中设置一个正整数（例如 `32000`），所有对外模型卡的上下文参数都会被压到该上限以内；留空则不限制。这个限制只作用于模型列表的声明值，不会截断或改写实际对话请求。
 
 ### 通过 HTTP 代理访问上游
 
@@ -170,7 +176,7 @@ configs
 
 代理只作用于网关发往上游的请求，不影响客户端访问网关本身。
 
-环境变量：`UNIFY_CONFIG_DB`、`UNIFY_CONFIG`（旧配置迁移路径）、`UNIFY_PROVIDER`、`UNIFY_MIMIC`、`UNIFY_BASE_URL`、`UNIFY_HEADERS`（JSON 字符串）、`UNIFY_CHAT_PATH`、`UNIFY_MODELS_PATH`、`UNIFY_TIMEOUT`、`UNIFY_HOST`、`UNIFY_PORT`、`UNIFY_PROXY`、`UNIFY_TRUST_ENV_PROXY`。
+环境变量：`UNIFY_CONFIG_DB`、`UNIFY_CONFIG`（旧配置迁移路径）、`UNIFY_PROVIDER`、`UNIFY_MIMIC`、`UNIFY_BASE_URL`、`UNIFY_HEADERS`（JSON 字符串）、`UNIFY_CHAT_PATH`、`UNIFY_MODELS_PATH`、`UNIFY_TIMEOUT`、`UNIFY_MAX_CONTEXT_TOKENS`、`UNIFY_HOST`、`UNIFY_PORT`、`UNIFY_PROXY`、`UNIFY_TRUST_ENV_PROXY`。
 
 命令行也可覆盖监听地址和数据库路径：
 
@@ -180,7 +186,7 @@ python -m unify_llm_api --host 0.0.0.0 --port 8000 --db providers_configuration.
 
 ## Web 管理界面
 
-打开 `http://127.0.0.1:8000/ui/`，可以在浏览器里编辑模仿的服务、提供商预设、上游地址、接口路径、自定义请求头、HTTP 代理等，**保存后立即生效**（无需重启）。切换「模仿的服务」会自动填入对应默认端口。
+打开 `http://127.0.0.1:8000/ui/`，可以在浏览器里编辑模仿的服务、提供商预设、上游地址、接口路径、最大上下文 Token、自定义请求头、HTTP 代理等，**保存后立即生效**（无需重启）。切换「模仿的服务」会自动填入对应默认端口。
 
 - 敏感请求头（Authorization / token / api-key 等）读取时显示为 `********`，不修改就保留原值。
 - 「测试上游连接」按钮会用当前表单配置请求模型列表接口，返回发现的模型数量。
@@ -332,6 +338,7 @@ python -m unittest discover -s tests -v
 - [x] WorkBuddy 官方 API 适配器（含动态 X-Domain）
 - [x] WorkBuddy 官方账号授权与令牌刷新（数据存于配置行 JSON）
 - [x] 多服务模仿画像：vLLM / Ollama / LM Studio（端口、模型卡、原生端点）
+- [x] Provider 级上下文窗口上限（模型卡 max_model_len / max_input_tokens clamp）
 - [ ] OpenAI Responses API 适配
 - [ ] Anthropic Messages API 适配
 - [ ] 其他模型提供商适配

@@ -53,6 +53,7 @@ class TestAdmin(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(resp.status, 200)
         self.assertIn("text/html", resp.headers["Content-Type"])
         self.assertIn("自定义请求头", await resp.text())
+        self.assertIn("最大上下文 Token", await resp.text())
 
     async def test_get_config_masks_secret(self) -> None:
         resp = await self.client.get("/api/config")
@@ -87,6 +88,14 @@ class TestAdmin(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await (await self.client.get("/health")).json())["mimic"], "ollama")
         models = await (await self.client.get("/v1/models")).json()
         self.assertEqual(models["data"][0]["owned_by"], "library")
+
+    async def test_save_context_limit_takes_effect(self) -> None:
+        current = await (await self.client.get("/api/config")).json()
+        current["max_context_tokens"] = 2048
+        self.assertTrue((await (await self.client.post("/api/config", json=current)).json())["ok"])
+        model = (await (await self.client.get("/v1/models")).json())["data"][0]
+        self.assertEqual(model["max_model_len"], 2048)
+        self.assertEqual(model["metadata"]["max_input_tokens"], 2048)
 
     async def test_masked_value_keeps_original(self) -> None:
         resp = await self.client.post("/api/config", json={

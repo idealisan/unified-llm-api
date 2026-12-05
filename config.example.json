@@ -7,6 +7,7 @@
   "proxy": null,
   "trust_env_proxy": false,
   "timeout": 120,
+  "max_context_tokens": null,
   "host": "127.0.0.1",
   "port": 8000
 }

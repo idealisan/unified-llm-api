@@ -10,6 +10,7 @@ from pathlib import Path
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
+from unify_llm_api.catalog import clamp_context
 from unify_llm_api.config import Config, config_from_data
 from unify_llm_api.errors import GatewayError
 from unify_llm_api.profiles import (OllamaChatEncoder, get_profile,
@@ -47,6 +48,8 @@ async def upstream_models(_req: web.Request) -> web.Response:
         "availableModels": ["m1"],
         "models": [{
             "id": "m1", "name": "Model 1", "maxInputTokens": 8192,
+            "maxOutputTokens": 4096,
+            "contextWindow": {"supportedLengths": [3000, 6000, 8192]},
             "supportsToolCall": True, "supportsImages": False,
         }],
     })
@@ -88,6 +91,33 @@ class TestProfiles(unittest.TestCase):
                                            "mimic": "ollama"}).to_dict()["mimic"], "ollama")
         with self.assertRaises(GatewayError):
             Config(base_url="http://example.com", mimic="nope")
+
+    def test_config_context_limit(self) -> None:
+        self.assertIsNone(config_from_data({"base_url": "http://example.com"})
+                          .max_context_tokens)
+        limited = config_from_data({"base_url": "http://example.com",
+                                    "max_context_tokens": 4096})
+        self.assertEqual(limited.max_context_tokens, 4096)
+        self.assertEqual(limited.to_dict()["max_context_tokens"], 4096)
+        for bad in (0, -1, "abc"):
+            with self.assertRaises(GatewayError):
+                config_from_data({"base_url": "http://example.com",
+                                  "max_context_tokens": bad})
+
+    def test_clamp_context(self) -> None:
+        payload = {"data": [{
+            "id": "m1", "max_model_len": 8192,
+            "metadata": {"max_input_tokens": 8192,
+                         "max_output_tokens": 4096,
+                         "context_lengths": [3000, 6000, 8192]},
+        }]}
+        result = clamp_context(payload, 4096)
+        model = result["data"][0]
+        self.assertEqual(model["max_model_len"], 4096)
+        self.assertEqual(model["metadata"]["max_input_tokens"], 4096)
+        self.assertEqual(model["metadata"]["context_lengths"], [3000, 4096])
+        self.assertEqual(model["metadata"]["max_output_tokens"], 4096)
+        self.assertIs(clamp_context(payload, None), payload)
 
     def test_ollama_request_conversion(self) -> None:
         result = ollama_to_openai({
@@ -199,6 +229,44 @@ class TestNativeEndpoints(unittest.IsolatedAsyncioTestCase):
         self.assertEqual("".join(f["message"].get("content", "") for f in frames), "hello")
         self.assertTrue(frames[-1]["done"])
         self.assertEqual(frames[-1]["message"]["content"], "")
+
+
+class TestContextLimit(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        upstream = web.Application()
+        upstream.router.add_get("/v3/config", upstream_models)
+        self.upstream = TestClient(TestServer(upstream))
+        await self.upstream.start_server()
+
+        self.tmp = tempfile.TemporaryDirectory()
+        db_path = str(Path(self.tmp.name) / "providers.db")
+        config = Config(base_url=str(self.upstream.make_url("")),
+                        mimic="lmstudio", max_context_tokens=4096)
+        self.client = TestClient(TestServer(create_app(config, db_path)))
+        await self.client.start_server()
+
+    async def asyncTearDown(self) -> None:
+        await self.client.close()
+        await self.upstream.close()
+        self.tmp.cleanup()
+
+    async def test_openai_models_are_clamped(self) -> None:
+        data = await (await self.client.get("/v1/models")).json()
+        model = data["data"][0]
+        self.assertEqual(model["max_model_len"], 4096)
+        self.assertEqual(model["metadata"]["max_input_tokens"], 4096)
+        self.assertEqual(model["metadata"]["context_lengths"], [3000, 4096])
+        self.assertEqual(model["owned_by"], "organization_owner")
+
+    async def test_single_model_is_clamped(self) -> None:
+        model = await (await self.client.get("/v1/models/m1")).json()
+        self.assertEqual(model["max_model_len"], 4096)
+
+    async def test_lmstudio_native_models_are_clamped(self) -> None:
+        data = await (await self.client.get("/api/v1/models")).json()
+        instance = data["models"][0]["loaded_instances"][0]
+        self.assertEqual(instance["config"]["context_length"], 4096)
+        self.assertEqual(instance["config"]["max_context_length"], 4096)
 
 
 if __name__ == "__main__":

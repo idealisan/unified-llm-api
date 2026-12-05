@@ -94,6 +94,32 @@ def to_openai_models(product: dict) -> dict:
     return {"object": "list", "data": data}
 
 
+def clamp_context(payload: dict, limit: int | None) -> dict:
+    """把模型卡里的上下文窗口限制在 ``limit`` 以内。
+
+    ``limit`` 为 None 时原样返回。同时收紧 OpenAI 模型卡的 ``max_model_len``、
+    ``metadata.max_input_tokens`` 与 ``metadata.context_lengths``；下游的
+    Ollama / LM Studio 原生列表由这些字段派生，因此会一并受限。
+    """
+    if not limit:
+        return payload
+    require(type(limit) is int and limit > 0,
+            "max_context_tokens 必须是正整数", 500, "invalid_config")
+    for model in payload.get("data") or []:
+        if not isinstance(model, dict):
+            continue
+        model["max_model_len"] = min(model.get("max_model_len") or limit, limit)
+        metadata = model.get("metadata") or {}
+        if not isinstance(metadata, dict):
+            continue
+        metadata["max_input_tokens"] = min(metadata.get("max_input_tokens") or limit, limit)
+        lengths = [value for value in metadata.get("context_lengths") or []
+                   if type(value) is int]
+        if lengths:
+            metadata["context_lengths"] = sorted({min(value, limit) for value in lengths})
+    return payload
+
+
 def find_model(product: dict, model_id: str) -> dict | None:
     for model in visible(product):
         if model["id"] == model_id:
