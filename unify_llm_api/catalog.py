@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from .errors import require
@@ -15,13 +16,23 @@ VLLM_OWNER = "vllm"
 
 
 def _pricing(model: dict) -> dict:
-    """收集上游模型里的价格/费率字段，供管理界面模型列表展示。"""
+    """收集上游模型里的价格/费率字段，供管理界面与客户端展示。"""
     result = {}
     for key, value in model.items():
         if isinstance(key, str) and any(marker in key.lower() for marker in _PRICE_MARKERS):
             if value is not None and value != "" and value != {} and value != []:
                 result[key] = value
     return result
+
+
+def _pricing_suffix(pricing: dict) -> str:
+    """把费率字段拼成可读后缀，仅追加到模型名称，不改模型 ID。"""
+    parts = []
+    for key, value in pricing.items():
+        if isinstance(value, (dict, list)):
+            value = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+        parts.append(f"{key}={value}")
+    return " · ".join(parts)
 
 
 def _efforts(reasoning: dict) -> list[str]:
@@ -80,8 +91,13 @@ def to_openai_model(model: dict) -> dict:
     """单个模型 -> OpenAI Model 对象。"""
     reasoning = model.get("reasoning") or {}
     context = model.get("contextWindow") or {}
+    name = model.get("name", model["id"])
+    pricing = _pricing(model)
+    if pricing:
+        # 费率跟在名称后面，模型 ID 不变，避免客户端按 ID 请求时受影响。
+        name = f"{name} · {_pricing_suffix(pricing)}"
     metadata = {
-        "name": model.get("name", model["id"]),
+        "name": name,
         "max_input_tokens": model.get("maxInputTokens"),
         "max_output_tokens": model.get("maxOutputTokens"),
         "reasoning_efforts": _efforts(reasoning),
@@ -90,7 +106,6 @@ def to_openai_model(model: dict) -> dict:
         "supports_images": bool(model.get("supportsImages")),
         "context_lengths": context.get("supportedLengths", []),
     }
-    pricing = _pricing(model)
     if pricing:
         metadata["pricing"] = pricing
     return {

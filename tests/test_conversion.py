@@ -153,10 +153,14 @@ class TestCatalog(unittest.TestCase):
         self.assertEqual(model["metadata"]["pricing"], {
             "price": 1.5, "inputCost": 2, "priceFactor": 0.5,
         })
+        self.assertEqual(model["id"], "m1")
+        self.assertEqual(model["metadata"]["name"],
+                         "Model 1 · price=1.5 · inputCost=2 · priceFactor=0.5")
 
     def test_no_pricing_key_when_absent(self):
-        model = to_openai_models({"models": [{"id": "m1"}]})["data"][0]
+        model = to_openai_models({"models": [{"id": "m1", "name": "Model 1"}]})["data"][0]
         self.assertNotIn("pricing", model["metadata"])
+        self.assertEqual(model["metadata"]["name"], "Model 1")
 
     def test_single_effort_field_is_supported(self):
         product = {

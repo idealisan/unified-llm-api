@@ -91,7 +91,8 @@ Ollama 原生端点按官方协议返回：`/api/tags` 给出 `models` 列表，
 
 - 按 `agents` / `availableModels` 过滤可见模型，排除图片/视频等非对话模型；
 - 转换为 OpenAI `GET /v1/models` 的 `{"object": "list", "data": [...]}` 格式；
-- 在 `metadata` 中保留 token 上限、推理强度、工具/图片能力等信息。
+- 在 `metadata` 中保留 token 上限、推理强度、工具/图片能力等信息；
+- 上游若提供 `price` / `cost` / `rate` / `factor` 等费率字段，会收集到 `metadata.pricing`，并**拼接到 `metadata.name` 末尾**（如 `模型名 · price=1.5`），方便客户端把费率显示给用户；`id` 始终保持不变，不影响按 ID 发起对话。
 
 ## 技术栈
 
