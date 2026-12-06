@@ -20,6 +20,7 @@ from .protocol import Accumulator, iter_chunks, validate_chat
 from .providers import get_adapter
 from .storage import DEFAULT_DB_PATH, ConfigStore
 from .upstream import Upstream
+from .usage import UsageCounters, UsageTracker
 
 logger = logging.getLogger("unify_llm_api")
 
@@ -50,6 +51,8 @@ class Gateway:
         self.active_id = active["id"] if active else None
         self.auth = self._make_auth(config)
         self.upstream = Upstream(config, self.adapter, self.auth)
+        # 统计挂在 Gateway 上，热重载替换 adapter / upstream 时不会丢失。
+        self.usage = UsageTracker(store.path if store is not None else None)
 
     def _make_auth(self, config: Config) -> WorkBuddyAuth | None:
         if config.provider != "workbuddy" or self.store is None or self.active_id is None:
@@ -58,8 +61,10 @@ class Gateway:
 
     async def start(self, _app: web.Application) -> None:
         await self.upstream.start()
+        await self.usage.start()
 
     async def close(self, _app: web.Application) -> None:
+        await self.usage.close()
         await self.upstream.close()
 
     async def reload(self, config: Config) -> None:
@@ -113,14 +118,34 @@ class Gateway:
 
     async def _chunks(self, chat: dict, model: str):
         """上游流式响应 -> 统一的 OpenAI chunk 流；所有客户端协议共用。"""
-        upstream_body = self.adapter.prepare_request(chat)
+        # 捕获本次请求使用的 adapter/provider，避免热重载导致统计归属错乱。
+        adapter = self.adapter
+        provider = self.config.provider or adapter.name
+        upstream_body = adapter.prepare_request(chat)
         response = await self.upstream.post_stream(self.config.chat_path, upstream_body)
+        local = UsageCounters()
         try:
-            async for chunk in iter_chunks(response, self.adapter.normalize_chunk):
+            async for chunk in iter_chunks(response, adapter.normalize_chunk):
                 chunk["model"] = model
+                try:
+                    local.absorb(adapter.usage_from_chunk(chunk))
+                except Exception:
+                    logger.warning("解析 token 用量失败", exc_info=True)
                 yield chunk
+            # 只有完整读完上游响应才计入；失败或中途断开的请求不统计。
+            self._record_usage(provider, model, local)
         finally:
             response.release()
+
+    def _record_usage(self, provider: str, model: str, counters: UsageCounters) -> None:
+        try:
+            self.usage.record(provider, model, counters)
+        except Exception:
+            logger.warning("记录 token 用量失败", exc_info=True)
+
+    def usage_stats(self) -> dict:
+        """供管理 API 读取的用量快照。"""
+        return self.usage.snapshot()
 
     async def chat_completions(self, req: web.Request) -> web.Response:
         raw = await self._read_json(req)

@@ -57,6 +57,15 @@ class ProviderAdapter(ABC):
         """
         return {}
 
+    def usage_from_chunk(self, chunk: dict) -> dict | None:
+        """从标准化后的 chunk 里提取 token 用量。
+
+        基类提供 OpenAI 标准 usage 结构的默认实现，子类无需覆盖；
+        只有上游用量字段非标准时才需要自行重写。
+        """
+        usage = chunk.get("usage")
+        return usage if isinstance(usage, dict) else None
+
     def describe(self) -> dict[str, Any]:
         """给管理界面展示的简要信息。"""
         config = self.default_config()

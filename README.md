@@ -95,6 +95,14 @@ Ollama 原生端点按官方协议返回：`/api/tags` 给出 `models` 列表，
 - 在 `metadata` 中保留 token 上限、推理强度、工具/图片能力等信息；
 - 上游若提供 `price` / `cost` / `rate` / `factor` 等费率字段，会收集到 `metadata.pricing`，并**拼接到 `metadata.name` 末尾**（如 `模型名 - x0.15`，不带字段名和等号），方便客户端把费率显示给用户；`id` 始终保持不变，不影响按 ID 发起对话。
 
+### 用量统计
+
+- 按 **整个项目 / provider（按 provider 名称）/ model（按模型 ID）** 三个维度统计请求数与输入、输出、总 token 数。
+- 同时提供三个时间视角：**总体（不考虑时间）、按本地自然日、按本地自然月**，按请求完成时的本地日期/月份归档。
+- 解析逻辑在 `ProviderAdapter.usage_from_chunk()` 基类默认方法里，具体 provider 无需实现；统计探针只在网关的公共 chunk 流一处，OpenAI 流式/非流式与 Ollama 原生端点共用。
+- 只统计完整成功的请求；失败或中途断开的请求不计入。统计写库失败不会影响对话，数据每 60 秒刷盘一次并在退出时落库，重启后保留。
+- 数据写在 `providers_configuration.db` 的 `usage` 表，不记录任何消息正文或凭据。管理页「用量统计」Tab 可查看，`GET /api/usage` 返回 JSON 快照。
+
 ## 技术栈
 
 - Python 3.11+（已在 3.14 验证）
@@ -131,7 +139,7 @@ python -m unify_llm_api
 
 配置持久化在**当前目录**的 `providers_configuration.db`（SQLite），不再每次全量重写配置文件。首次启动会自动把旧的 `config.json` 迁移为数据库里第一条激活配置；之后以数据库为准。环境变量仍可覆盖配置值。
 
-每个 provider 的配置存为数据库里的一行 JSON，表只有两列（`id` 序号、`data` JSON 字符串）：
+每个 provider 的配置存为数据库 `configs` 表里的一行 JSON，表只有两列（`id` 序号、`data` JSON 字符串）：
 
 ```
 configs
@@ -139,7 +147,7 @@ configs
   data TEXT NOT NULL      -- 单个 provider 的完整配置 JSON
 ```
 
-保存修改只 `UPDATE` 对应的那一行，不会触动其他 provider，也没有全文件读写的延迟。数据结构完全由 JSON 决定，SQLite 不参与建模。数据库路径可用 `--db` 或 `UNIFY_CONFIG_DB` 覆盖。
+同一个数据库里另有 `usage` 表保存 token 用量统计（周期、日期/月份、维度、计数），与 `configs` 表互不干扰。保存修改只 `UPDATE` 对应的那一行，不会触动其他 provider，也没有全文件读写的延迟。数据结构完全由 JSON 决定，SQLite 不参与建模。数据库路径可用 `--db` 或 `UNIFY_CONFIG_DB` 覆盖。
 
 配置字段示例：
 
@@ -192,7 +200,7 @@ python -m unify_llm_api --host 0.0.0.0 --port 8000 --db providers_configuration.
 
 ## Web 管理界面
 
-打开 `http://127.0.0.1:8000/ui/`，默认进入「配置列表」tab，可以看到数据库里所有已保存的配置。列表上方有「+ 新增配置」，每一行都有「编辑」「删除」按钮（未激活的行另有「激活」）。点新增或编辑会切到「新增 / 编辑配置」tab，两者复用同一套表单，仅标题与保存按钮不同。删除当前激活的配置时会自动切换到剩下的一条；最后一条不可删除。
+打开 `http://127.0.0.1:8000/ui/`，默认进入「配置列表」tab，可以看到数据库里所有已保存的配置。列表上方有「+ 新增配置」，每一行都有「编辑」「删除」按钮（未激活的行另有「激活」）。点新增或编辑会切到「新增 / 编辑配置」tab，两者复用同一套表单，仅标题与保存按钮不同。删除当前激活的配置时会自动切换到剩下的一条；最后一条不可删除。第三个「用量统计」tab 可刷新并查看总体、按自然日、按自然月的 token 用量。
 
 - 「测试上游连接」「查看当前模型」都放在列表 tab，针对当前激活的配置。模型列表可点「名称」或「价格 / 费率」表头排序，再点一次切换升降序。
 - provider 选 `workbuddy` 时，表单自动隐藏上游 URL、对话/模型路径与自定义请求头：这些由内置预设固定，`X-Domain` 由适配器按域名生成、Authorization 由账号授权生成，保存时按预设覆盖。只保留代理、环境变量代理开关、最大上下文 Token、模仿服务以及网关自身的 timeout/host/port。国际站按授权账号的 region 自动切换到 `www.workbuddy.ai`。
@@ -206,6 +214,7 @@ python -m unify_llm_api --host 0.0.0.0 --port 8000 --db providers_configuration.
 | --- | --- |
 | `GET /ui/`、`GET /ui` | 管理页面 |
 | `GET /api/config` | 读取当前配置（敏感字段已脱敏，Authorization 除外） |
+| `GET /api/usage` | 读取 token 用量统计（总体 / 自然日 / 自然月 × 项目 / provider / model） |
 | `POST /api/config` | 只更新当前 provider 所在行，并热重载上游连接 |
 | `POST /api/test` | 测试给定配置能否连通上游（空 body 表示用当前配置） |
 | `POST /api/providers` | 新增一条 provider 配置（新行） |
@@ -301,10 +310,11 @@ unify-llm-api/
 │   ├── server.py            # HTTP 路由
 │   ├── admin.py             # Web 管理界面与配置 API
 │   ├── storage.py           # SQLite 两列配置存储
+│   ├── usage.py             # Token 用量统计与持久化
 │   ├── auth_workbuddy.py    # WorkBuddy 授权与令牌维护
 │   ├── profiles.py          # vLLM / Ollama / LM Studio 模仿画像与原生协议转换
 │   └── providers/           # 提供商适配器
-│       ├── base.py          # ProviderAdapter 抽象基类
+│       ├── base.py          # ProviderAdapter 抽象基类（含默认 usage 解析钩子）
 │       ├── tencent_cnb.py   # 腾讯云原生构建 CNB 适配器
 │       ├── workbuddy.py     # 腾讯 WorkBuddy 官方适配器
 │       └── __init__.py      # 适配器注册表
@@ -316,7 +326,8 @@ unify-llm-api/
     ├── test_storage.py      # SQLite 存储测试
     ├── test_adapters.py     # 适配器抽象与注册表测试
     ├── test_auth_workbuddy.py # WorkBuddy 授权流程测试
-    └── test_profiles.py     # 模仿画像与 Ollama / LM Studio 原生端点测试
+    ├── test_profiles.py     # 模仿画像与 Ollama / LM Studio 原生端点测试
+    └── test_usage.py        # Token 用量统计测试
 ```
 
 ## 测试
@@ -347,6 +358,7 @@ python -m unittest discover -s tests -v
 - [x] WorkBuddy 官方账号授权与令牌刷新（数据存于配置行 JSON）
 - [x] 多服务模仿画像：vLLM / Ollama / LM Studio（端口、模型卡、原生端点）
 - [x] Provider 级上下文窗口上限（模型卡 max_model_len / max_input_tokens clamp）
+- [x] Token 用量统计：项目 / provider / model × 总体 / 本地自然日 / 本地自然月（抽象层解析钩子，管理页可查）
 - [ ] OpenAI Responses API 适配
 - [ ] Anthropic Messages API 适配
 - [ ] 其他模型提供商适配

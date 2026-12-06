@@ -77,6 +77,7 @@ PAGE = r"""<!DOCTYPE html>
   <div class="tab-bar">
     <button class="tab active" id="tab-list-btn" onclick="showTab('list')">配置列表</button>
     <button class="tab" id="tab-form-btn" onclick="showTab('form')">新增 / 编辑配置</button>
+    <button class="tab" id="tab-usage-btn" onclick="showTab('usage')">用量统计</button>
   </div>
 
   <div id="panel-list" class="tab-panel">
@@ -208,6 +209,34 @@ PAGE = r"""<!DOCTYPE html>
     </div>
   </div>
 
+  <div id="panel-usage" class="tab-panel" hidden>
+    <div class="card">
+      <div class="actions">
+        <button class="btn" onclick="loadUsage()">刷新统计</button>
+        <span id="usage-msg" class="hint"></span>
+      </div>
+      <div class="hint" style="margin-top:10px">按请求完成时的本地时间归档；只统计完整成功的请求，失败或中途断开的请求不计入。数据保存在配置使用的同一数据库。</div>
+    </div>
+    <div class="card">
+      <div class="tab-bar">
+        <button class="tab active" id="usage-all_time-btn" onclick="showUsage('all_time')">总体</button>
+        <button class="tab" id="usage-daily-btn" onclick="showUsage('daily')">按自然日</button>
+        <button class="tab" id="usage-monthly-btn" onclick="showUsage('monthly')">按自然月</button>
+      </div>
+      <table id="usage-table" class="model-table">
+        <thead><tr>
+          <th>时间段 / 维度</th>
+          <th style="width:110px">请求数</th>
+          <th style="width:130px">输入 Token</th>
+          <th style="width:130px">输出 Token</th>
+          <th style="width:130px">总 Token</th>
+        </tr></thead>
+        <tbody id="usage-body"><tr><td colspan="5" class="hint">尚未查询</td></tr></tbody>
+      </table>
+      <div id="usage-updated" class="hint" style="margin-top:10px"></div>
+    </div>
+  </div>
+
   <dialog id="wb-dialog">
     <h3>WorkBuddy 官方授权</h3>
     <p id="wb-status">请在官方页面完成授权。</p>
@@ -226,6 +255,8 @@ let formMode = 'add';      // add | edit
 let editId = null;
 let activeId = null;
 let activeConfig = null;
+let usageData = null;
+let usageView = 'all_time';
 
 function onMimicChange(updatePort) {
   const p = mimics[$('mimic').value];
@@ -243,8 +274,9 @@ function msg(text, kind) {
 function showTab(name) {
   $('panel-list').hidden = name !== 'list';
   $('panel-form').hidden = name !== 'form';
-  $('tab-list-btn').classList.toggle('active', name === 'list');
-  $('tab-form-btn').classList.toggle('active', name === 'form');
+  $('panel-usage').hidden = name !== 'usage';
+  ['list', 'form', 'usage'].forEach(n => $('tab-' + n + '-btn').classList.toggle('active', name === n));
+  if (name === 'usage') loadUsage();
 }
 function updateProviderFields() {
   // WorkBuddy 的 URL / 路径 / 请求头由预设固定，不暴露给用户填写。
@@ -581,6 +613,50 @@ async function loadModels() {
     $('models-count').textContent = '';
   }
 }
+function usageRow(label, value) {
+  const tr = document.createElement('tr');
+  [label, value.requests, value.prompt_tokens, value.completion_tokens, value.total_tokens]
+    .forEach(text => {
+      const td = document.createElement('td');
+      td.textContent = text;
+      tr.appendChild(td);
+    });
+  return tr;
+}
+function showUsage(view) {
+  usageView = view;
+  ['all_time', 'daily', 'monthly'].forEach(v =>
+    $('usage-' + v + '-btn').classList.toggle('active', v === view));
+  const body = $('usage-body');
+  body.innerHTML = '';
+  if (!usageData) return;
+  const render = (section, prefix) => {
+    const label = text => prefix ? prefix + ' · ' + text : text;
+    body.appendChild(usageRow(label('全部项目'), section.project));
+    Object.entries(section.providers || {}).forEach(([name, value]) =>
+      body.appendChild(usageRow(label('provider: ' + name), value)));
+    Object.entries(section.models || {}).forEach(([name, value]) =>
+      body.appendChild(usageRow(label('model: ' + name), value)));
+  };
+  if (view === 'all_time') {
+    render(usageData.all_time, '');
+  } else {
+    Object.entries(usageData[view] || {}).reverse().forEach(([key, section]) => render(section, key));
+  }
+}
+async function loadUsage() {
+  try {
+    const r = await fetch('/api/usage');
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    usageData = await r.json();
+    $('usage-msg').textContent = '';
+    $('usage-updated').textContent = usageData.updated_at
+      ? '最近更新：' + usageData.updated_at : '尚无统计';
+    showUsage(usageView);
+  } catch (e) {
+    $('usage-msg').textContent = '查询失败: ' + e;
+  }
+}
 load();
 </script>
 </body>
@@ -664,6 +740,9 @@ def register_admin(app: web.Application, gateway) -> None:
         data["active_id"] = gateway.active_id
         data["saved"] = _saved_list(gateway)
         return _json(data)
+
+    async def get_usage(_req: web.Request) -> web.Response:
+        return _json(gateway.usage_stats())
 
     async def post_config(req: web.Request) -> web.Response:
         try:
@@ -856,6 +935,7 @@ def register_admin(app: web.Application, gateway) -> None:
     app.router.add_get("/ui", ui)
     app.router.add_get("/ui/", ui)
     app.router.add_get("/api/config", get_config)
+    app.router.add_get("/api/usage", get_usage)
     app.router.add_post("/api/config", post_config)
     app.router.add_post("/api/test", test_config)
     app.router.add_post("/api/providers", add_provider)

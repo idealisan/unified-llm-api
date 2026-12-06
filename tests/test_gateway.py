@@ -19,6 +19,8 @@ from unify_llm_api.upstream import Upstream
 async def upstream_chat(req: web.Request) -> web.StreamResponse:
     assert req.headers.get("X-Custom-Auth") == "secret"  # 自定义 header 被透传
     body = await req.json()
+    if body.get("model") == "fail":
+        return web.json_response({"error": {"message": "upstream rejected"}}, status=500)
     assert body["stream"] is True  # 上游始终收到流式请求
     resp = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
     await resp.prepare(req)
@@ -94,6 +96,71 @@ class TestGateway(unittest.IsolatedAsyncioTestCase):
         text = "".join(c["choices"][0]["delta"].get("content", "")
                        for c in chunks if c.get("choices"))
         self.assertEqual(text, "hello")
+
+    async def _usage(self) -> dict:
+        resp = await self.gateway.get("/api/usage")
+        self.assertEqual(resp.status, 200)
+        return await resp.json()
+
+    async def test_usage_non_streaming(self) -> None:
+        resp = await self.gateway.post("/v1/chat/completions", json={
+            "model": "m1",
+            "messages": [{"role": "user", "content": "hi"}],
+        })
+        self.assertEqual(resp.status, 200)
+        await resp.json()
+        usage = await self._usage()
+        expected = {"requests": 1, "prompt_tokens": 1, "completion_tokens": 2,
+                    "total_tokens": 3}
+        self.assertEqual(usage["all_time"]["project"], expected)
+        self.assertEqual(usage["all_time"]["providers"]["custom"], expected)
+        self.assertEqual(usage["all_time"]["models"]["m1"], expected)
+
+    async def test_usage_streaming_without_client_include_usage(self) -> None:
+        resp = await self.gateway.post("/v1/chat/completions", json={
+            "model": "m1",
+            "messages": [{"role": "user", "content": "hi"}],
+            "stream": True,
+        })
+        self.assertEqual(resp.status, 200)
+        body = await resp.text()
+        self.assertIn("[DONE]", body)
+        # 客户端未请求 include_usage 时，网关内部仍应统计到上游返回的 usage。
+        usage = await self._usage()
+        self.assertEqual(usage["all_time"]["project"]["requests"], 1)
+        self.assertEqual(usage["all_time"]["project"]["total_tokens"], 3)
+
+    async def test_failed_request_not_counted(self) -> None:
+        resp = await self.gateway.post("/v1/chat/completions", json={
+            "model": "fail",
+            "messages": [{"role": "user", "content": "hi"}],
+        })
+        self.assertEqual(resp.status, 502)
+        usage = await self._usage()
+        self.assertEqual(usage["all_time"]["project"]["requests"], 0)
+
+    async def test_usage_hook_error_does_not_break_chat(self) -> None:
+        from unittest.mock import patch
+
+        from unify_llm_api.providers.base import ProviderAdapter
+
+        with self.assertLogs("unify_llm_api", level="WARNING"), patch.object(
+                ProviderAdapter, "usage_from_chunk",
+                side_effect=RuntimeError("hook failed")):
+            resp = await self.gateway.post("/v1/chat/completions", json={
+                "model": "m1",
+                "messages": [{"role": "user", "content": "hi"}],
+            })
+            self.assertEqual(resp.status, 200)
+            data = await resp.json()
+            self.assertEqual(data["choices"][0]["message"]["content"], "hello")
+            self.assertEqual((await self._usage())["all_time"]["project"]["requests"], 1)
+
+    async def test_admin_page_has_usage_tab(self) -> None:
+        resp = await self.gateway.get("/ui/")
+        text = await resp.text()
+        self.assertIn('id="tab-usage-btn"', text)
+        self.assertIn('id="panel-usage"', text)
 
     async def test_models(self) -> None:
         resp = await self.gateway.get("/v1/models")
