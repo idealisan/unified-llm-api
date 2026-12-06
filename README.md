@@ -201,7 +201,7 @@ python -m unify_llm_api --host 0.0.0.0 --port 8000 --db providers_configuration.
 
 ## Web 管理界面
 
-打开 `http://127.0.0.1:8000/ui/`，默认进入「配置列表」tab，可以看到数据库里所有已保存的配置。列表上方有「+ 新增配置」，每一行都有「编辑」「删除」按钮（未激活的行另有「激活」）。点新增或编辑会切到「新增 / 编辑配置」tab，两者复用同一套表单，仅标题与保存按钮不同。删除当前激活的配置时会自动切换到剩下的一条；最后一条不可删除。第三个「用量统计」tab 可刷新并查看总体、按自然日、按自然月的 token 用量。
+打开 `http://127.0.0.1:8000/ui/`，默认进入「配置列表」tab，可以看到数据库里所有已保存的配置。列表上方有「+ 新增配置」，每一行都有「编辑」「删除」按钮（未激活的行另有「激活」）。点新增或编辑会切到「新增 / 编辑配置」tab，两者复用同一套表单，仅标题与保存按钮不同。删除当前激活的配置时会自动切换到剩下的一条；最后一条不可删除。第三个「用量统计」tab 可刷新并查看总体、按自然日、按自然月的 token 用量。WorkBuddy 授权卡片在「编辑」任意 workbuddy 配置行（包括未激活行）时都会显示，授权账号写入被编辑的那一行。
 
 - 「测试上游连接」「查看当前模型」都放在列表 tab，针对当前激活的配置。模型列表可点「名称」或「价格 / 费率」表头排序，再点一次切换升降序。
 - provider 选 `workbuddy` 时，表单自动隐藏上游 URL、对话/模型路径与自定义请求头：这些由内置预设固定，`X-Domain` 由适配器按域名生成、Authorization 由账号授权生成，保存时按预设覆盖。只保留代理、环境变量代理开关、最大上下文 Token、模仿服务以及网关自身的 timeout/host/port。国际站按授权账号的 region 自动切换到 `www.workbuddy.ai`。
@@ -223,11 +223,11 @@ python -m unify_llm_api --host 0.0.0.0 --port 8000 --db providers_configuration.
 | `POST /api/providers/{id}` | 更新指定配置行；仅编辑激活行时热重载 |
 | `POST /api/providers/{id}/activate` | 激活指定配置并热重载 |
 | `DELETE /api/providers/{id}` | 删除指定配置（删激活行会自动切换到另一条；至少保留一条） |
-| `GET /api/workbuddy/accounts` | 列出已授权账号（仅 workbuddy 配置） |
-| `POST /api/workbuddy/login` | 发起授权，body 可含 `region: cn/intl` |
-| `GET /api/workbuddy/login/{id}` | 轮询授权状态 |
-| `DELETE /api/workbuddy/login/{id}` | 取消待授权请求 |
-| `DELETE /api/workbuddy/accounts/{id}` | 移除本地授权账号 |
+| `GET /api/workbuddy/accounts` | 列出已授权账号；可用 `?row_id=<配置行id>` 指定目标行（不带则用激活行） |
+| `POST /api/workbuddy/login` | 发起授权，body 可含 `region: cn/intl`、`row_id` |
+| `GET /api/workbuddy/login/{id}` | 轮询授权状态，可带 `?row_id=` |
+| `DELETE /api/workbuddy/login/{id}` | 取消待授权请求，可带 `?row_id=` |
+| `DELETE /api/workbuddy/accounts/{id}` | 移除本地授权账号，可带 `?row_id=` |
 
 > 管理界面仅监听本机（默认 `127.0.0.1`），没有额外的登录鉴权。请勿把网关直接暴露到公网，也不要在不受信任的网络环境中使用。
 

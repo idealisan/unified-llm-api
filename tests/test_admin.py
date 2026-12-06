@@ -72,6 +72,8 @@ class TestAdmin(unittest.IsolatedAsyncioTestCase):
         self.assertIn("sortModels(", text)
         self.assertIn('id="name"', text)
         self.assertIn("配置名称（可选）", text)
+        self.assertIn("wbQuery()", text)
+        self.assertIn("请先保存这条配置，再回来做账号授权", text)
 
     async def _add_second(self, headers=None, extras=None) -> int:
         payload = {
@@ -311,6 +313,32 @@ class TestAdmin(unittest.IsolatedAsyncioTestCase):
         resp = await self.client.get("/api/workbuddy/accounts")
         self.assertEqual(resp.status, 400)
         self.assertEqual((await resp.json())["error"]["code"], "workbuddy_auth_unavailable")
+
+    async def test_workbuddy_auth_targets_given_inactive_row(self) -> None:
+        # 新建一条未激活的 workbuddy 行，写入账号后必须落在这条行上。
+        second_id = await self._add_second(extras={"provider": "workbuddy", "name": "备用账号"})
+        self.assertFalse(self.store.all()[1]["config"].get("active"))
+        auth = self.client.app["gateway"].auth_for_row(second_id)
+        self.assertIsNotNone(auth)
+        self.assertEqual(auth.row_id, second_id)
+        auth._upsert_account({"id": "wb_inactive", "profile": {"uid": "u"}, "auth": {}})
+        rows = {item["id"]: item["config"] for item in self.store.all()}
+        ids = [a["id"] for a in rows[second_id]["workbuddy"]["accounts"]]
+        self.assertIn("wb_inactive", ids)
+        self.assertNotIn("wb_inactive", [a["id"] for a in rows[1].get("workbuddy", {}).get("accounts", [])])
+
+        resp = await self.client.get(f"/api/workbuddy/accounts?row_id={second_id}")
+        self.assertEqual(resp.status, 200)
+        self.assertIn("wb_inactive", [a["id"] for a in (await resp.json())["accounts"]])
+        resp = await self.client.get("/api/workbuddy/accounts?row_id=9999")
+        self.assertEqual(resp.status, 400)
+        self.assertEqual((await resp.json())["error"]["code"], "workbuddy_auth_unavailable")
+
+    async def test_workbuddy_auth_header_row_id(self) -> None:
+        # 前端也可以用 X-Provider-Row 头指定目标行（fetch 带 query 之外的兼容路径）。
+        resp = await self.client.get("/api/workbuddy/accounts", headers={"X-Provider-Row": "abc"})
+        self.assertEqual(resp.status, 400)
+        self.assertEqual((await resp.json())["error"]["code"], "invalid_id")
 
     async def test_connection_test(self) -> None:
         resp = await self.client.post("/api/test", json={})

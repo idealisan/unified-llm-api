@@ -53,11 +53,34 @@ class Gateway:
         self.upstream = Upstream(config, self.adapter, self.auth)
         # 统计挂在 Gateway 上，热重载替换 adapter / upstream 时不会丢失。
         self.usage = UsageTracker(store.path if store is not None else None)
+        # 管理页针对任意 workbuddy 配置行授权时使用的实例缓存（含未完成的登录）。
+        self.auth_by_row: dict[int, WorkBuddyAuth] = {}
 
     def _make_auth(self, config: Config) -> WorkBuddyAuth | None:
         if config.provider != "workbuddy" or self.store is None or self.active_id is None:
             return None
         return WorkBuddyAuth(self.store, self.active_id, config)
+
+    def auth_for_row(self, row_id: int) -> WorkBuddyAuth | None:
+        """取指定配置行的授权实例（仅 workbuddy 行）；实例按行缓存以保留 pending 登录。"""
+        if self.store is None:
+            return None
+        row = next((item for item in self.store.all() if item["id"] == row_id), None)
+        if row is None or row["config"].get("provider") != "workbuddy":
+            return None
+        auth = self.auth_by_row.get(row_id)
+        if auth is None:
+            from .config import config_from_data
+
+            config = config_from_data(row["config"], apply_env=False)
+            auth = WorkBuddyAuth(self.store, row_id, config)
+            self.auth_by_row[row_id] = auth
+        else:
+            # 用最新的配置行刷新代理等设置，避免编辑后仍用旧代理。
+            from .config import config_from_data
+
+            auth.config = config_from_data(row["config"], apply_env=False)
+        return auth
 
     async def start(self, _app: web.Application) -> None:
         await self.upstream.start()
@@ -252,6 +275,7 @@ def create_app(config: Config | None = None, db_path: str | None = None) -> web.
             return jresponse(error.body(), error.status)
 
     app = web.Application(middlewares=[errors], client_max_size=16 * 1024 * 1024)
+    app["gateway"] = gateway
     # OpenAI / vLLM / LM Studio 通用接口
     app.router.add_get("/health", gateway.health)
     app.router.add_post("/v1/chat/completions", gateway.chat_completions)

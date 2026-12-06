@@ -25,6 +25,7 @@
 17. 请求路径只做内存计数，没有任何 SQLite I/O；统计写库在后台任务里通过 `asyncio.to_thread` 执行，且写库前在事件循环里取一份不可变快照，避免与请求线程并发改字典。测试验证请求过程中不会调用写库。
 18. 管理页中缩写显示的 token 数字，鼠标悬停时通过 tooltip 显示带千分位的精确值。
 19. 每个 provider 配置行可填 `name`（1-64 字符）：管理页列表与编辑表单显示它，用量统计按它作为 provider 维度名称；留空时回退到 provider 预设名。同名 provider 类型可存多行并用 `name` 区分。
+20. WorkBuddy 授权不再要求"当前激活行"：编辑任意 workbuddy 行（含未激活）都显示授权卡片，账号写入该行；`row_id` 非法或指向非 workbuddy 行时返回 400。
 
 ## 实现要点
 
@@ -32,6 +33,7 @@
 - `providers/base.py`：新增非抽象方法 `usage_from_chunk()`，默认读取标准 `chunk["usage"]`。
 - `server.py`：`Gateway` 持有 `UsageTracker(store.path)`，在 `start()` / `close()` 中启停；`_chunks()` 在生成器开始时捕获 adapter 与 provider，逐块吸收 usage，循环正常结束后记录一次，`finally` 只负责释放响应。
 - `admin.py`：管理页第三个 Tab 与三个子视图；`GET /api/usage` 返回快照；其余管理接口不变。
+- WorkBuddy 授权卡片改为：编辑任意 workbuddy 配置行（含未激活行）时都显示；授权 API 通过 `row_id` query（或 `X-Provider-Row` 头）指定目标行，账号写入该行 JSON。`server.py` 增加 `Gateway.auth_for_row()`，按配置行缓存 auth 实例以保留未完成的登录。没带 row_id 时兼容旧路径，仍指向激活行。
 - `storage.py` 未改动，`usage` 表由 `UsageTracker.start()` 自己建。
 
 ## 验证

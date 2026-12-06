@@ -320,45 +320,47 @@ function renderWbAccounts(accounts) {
 }
 async function wbRefreshAccounts() {
   try {
-    const d = await (await fetch('/api/workbuddy/accounts')).json();
+    const d = await (await fetch('/api/workbuddy/accounts' + wbQuery())).json();
     renderWbAccounts(d.accounts || []);
   } catch (e) { $('wb-accounts').textContent = '读取失败: ' + e; }
 }
 async function wbStart(region) {
   try {
-    const r = await fetch('/api/workbuddy/login', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({region})});
+    const query = wbQuery();
+    const r = await fetch('/api/workbuddy/login' + query, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({region})});
     const d = await r.json();
     if (!d.ok) { msg('发起授权失败: ' + (d.error && d.error.message || ''), 'err'); return; }
     wbLogin = d.login_id;
     $('wb-link').href = d.auth_url;
     $('wb-status').textContent = '请在官方页面完成网页授权，完成后此窗口会自动关闭。';
     $('wb-dialog').showModal();
-    wbPoll(d.interval_ms || 1000);
+    wbPoll(d.interval_ms || 1000, query);
   } catch (e) { msg('发起授权失败: ' + e, 'err'); }
 }
-async function wbPoll(interval) {
+async function wbPoll(interval, query) {
   if (!wbLogin) return;
   await sleep(interval);
   const id = wbLogin;
   try {
-    const d = await (await fetch('/api/workbuddy/login/' + id)).json();
+    const d = await (await fetch('/api/workbuddy/login/' + id + query)).json();
     if (!wbLogin || wbLogin !== id) return;
     if (d.status === 'complete') {
       wbLogin = null; $('wb-dialog').close(); msg('授权成功，账号已保存到配置行', 'ok');
       await wbRefreshAccounts(); return;
     }
-    wbPoll(d.interval_ms || interval);
+    wbPoll(d.interval_ms || interval, query);
   } catch (e) { msg('轮询授权失败: ' + e, 'err'); }
 }
 async function wbCancel() {
   const id = wbLogin;
+  const query = wbQuery();
   wbLogin = null;
-  if (id) await fetch('/api/workbuddy/login/' + id, {method:'DELETE'}).catch(()=>{});
+  if (id) await fetch('/api/workbuddy/login/' + id + query, {method:'DELETE'}).catch(()=>{});
   $('wb-dialog').close();
 }
 async function wbRemove(id) {
   if (!confirm('确认移除这个本地授权账号？')) return;
-  const d = await (await fetch('/api/workbuddy/accounts/' + id, {method:'DELETE'})).json();
+  const d = await (await fetch('/api/workbuddy/accounts/' + id + wbQuery(), {method:'DELETE'})).json();
   msg(d.ok ? '已移除账号' : '移除失败', d.ok ? 'ok' : 'err');
   renderWbAccounts(d.accounts || []);
 }
@@ -384,15 +386,20 @@ function fillForm(d) {
   updateWbCard();
 }
 async function updateWbCard() {
+  // 任意 workbuddy 配置行（含未激活、新增）都可以做账号授权；授权数据写到该行。
   const isWb = $('provider').value === 'workbuddy';
-  const canAuth = formMode === 'edit' && editId === activeId;
-  const visible = isWb && canAuth;
+  const visible = isWb && formMode === 'edit' && editId != null;
   $('wb-card').hidden = !visible;
   if (!visible) {
-    if (isWb) $('wb-accounts').textContent = '仅激活的 WorkBuddy 配置可在此授权，请先激活该行。';
+    if (isWb && formMode === 'add') {
+      $('wb-accounts').textContent = '请先保存这条配置，再回来做账号授权。';
+    }
     return;
   }
   await wbRefreshAccounts();
+}
+function wbQuery() {
+  return editId != null ? '?row_id=' + encodeURIComponent(editId) : '';
 }
 function beginAdd() {
   formMode = 'add'; editId = null;
@@ -931,13 +938,25 @@ def register_admin(app: web.Application, gateway) -> None:
         return _json({"ok": True, "saved": _saved_list(gateway),
                       "active_id": gateway.active_id, "takeover_id": takeover_id})
 
-    def workbuddy_auth():
-        require(gateway.auth is not None,
-                "当前配置不是 WorkBuddy，或尚未指定配置行", 400, "workbuddy_auth_unavailable")
-        return gateway.auth
+    def workbuddy_auth(req: web.Request):
+        """按请求的 row_id 取授权实例；未指定时回退到当前激活行。"""
+        raw = req.query.get("row_id") or req.headers.get("X-Provider-Row")
+        row_id = None
+        if raw is not None:
+            try:
+                row_id = int(raw)
+            except (TypeError, ValueError):
+                raise GatewayError(400, "配置 id 无效", "invalid_id")
+        auth = gateway.auth_for_row(row_id) if row_id is not None else gateway.auth
+        if auth is None:
+            # 未指定 row_id 时兼容旧路径：用当前激活的 workbuddy 配置。
+            auth = gateway.auth
+        require(auth is not None,
+                "目标配置不是 WorkBuddy，或尚未指定配置行", 400, "workbuddy_auth_unavailable")
+        return auth
 
-    async def wb_accounts(_req: web.Request) -> web.Response:
-        return _json({"ok": True, "accounts": workbuddy_auth().accounts()})
+    async def wb_accounts(req: web.Request) -> web.Response:
+        return _json({"ok": True, "accounts": workbuddy_auth(req).accounts()})
 
     async def wb_login(req: web.Request) -> web.Response:
         try:
@@ -946,19 +965,19 @@ def register_admin(app: web.Application, gateway) -> None:
             body = {}
         if not isinstance(body, dict):
             body = {}
-        data = await workbuddy_auth().start_login(body.get("region", "cn"))
+        data = await workbuddy_auth(req).start_login(body.get("region", "cn"))
         return _json({"ok": True, **data})
 
     async def wb_poll(req: web.Request) -> web.Response:
-        data = await workbuddy_auth().poll_login(req.match_info["id"])
+        data = await workbuddy_auth(req).poll_login(req.match_info["id"])
         return _json({"ok": True, **data})
 
     async def wb_cancel(req: web.Request) -> web.Response:
-        workbuddy_auth().cancel_login(req.match_info["id"])
+        workbuddy_auth(req).cancel_login(req.match_info["id"])
         return _json({"ok": True})
 
     async def wb_remove(req: web.Request) -> web.Response:
-        auth = workbuddy_auth()
+        auth = workbuddy_auth(req)
         auth.remove_account(req.match_info["id"])
         return _json({"ok": True, "accounts": auth.accounts()})
 
