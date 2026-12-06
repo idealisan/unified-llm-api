@@ -67,6 +67,7 @@ PAGE = r"""<!DOCTYPE html>
   .sortable::after { content:" ⇅"; color:var(--mut); font-weight:400; }
   .sortable.sort-asc::after { content:" ↑"; color:#2563eb; }
   .sortable.sort-desc::after { content:" ↓"; color:#2563eb; }
+  .tip-value { cursor:help; text-decoration:underline dotted var(--mut); text-underline-offset:3px; }
 </style>
 </head>
 <body>
@@ -626,13 +627,22 @@ function formatTokens(value) {
 }
 function usageRow(label, value) {
   const tr = document.createElement('tr');
-  [label, value.requests, formatTokens(value.prompt_tokens),
-    formatTokens(value.completion_tokens), formatTokens(value.total_tokens)]
-    .forEach(text => {
-      const td = document.createElement('td');
-      td.textContent = text;
-      tr.appendChild(td);
-    });
+  const cells = [
+    [label, null],
+    [value.requests, null],
+    [formatTokens(value.prompt_tokens), value.prompt_tokens],
+    [formatTokens(value.completion_tokens), value.completion_tokens],
+    [formatTokens(value.total_tokens), value.total_tokens],
+  ];
+  cells.forEach(([text, exact]) => {
+    const td = document.createElement('td');
+    td.textContent = text;
+    if (exact !== null) {
+      td.title = Number(exact).toLocaleString('zh-CN');  // 悬停显示精确值
+      td.classList.add('tip-value');
+    }
+    tr.appendChild(td);
+  });
   return tr;
 }
 function showUsage(view) {
