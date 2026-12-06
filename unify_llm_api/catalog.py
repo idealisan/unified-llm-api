@@ -26,13 +26,13 @@ def _pricing(model: dict) -> dict:
 
 
 def _pricing_suffix(pricing: dict) -> str:
-    """把费率字段拼成可读后缀，仅追加到模型名称，不改模型 ID。"""
+    """把费率值拼成可读后缀（如 `x0.15`），仅追加到模型名称，不改模型 ID。"""
     parts = []
-    for key, value in pricing.items():
+    for value in pricing.values():
         if isinstance(value, (dict, list)):
             value = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
-        parts.append(f"{key}={value}")
-    return " · ".join(parts)
+        parts.append(str(value))
+    return " - ".join(parts)
 
 
 def _efforts(reasoning: dict) -> list[str]:
@@ -95,7 +95,7 @@ def to_openai_model(model: dict) -> dict:
     pricing = _pricing(model)
     if pricing:
         # 费率跟在名称后面，模型 ID 不变，避免客户端按 ID 请求时受影响。
-        name = f"{name} · {_pricing_suffix(pricing)}"
+        name = f"{name} - {_pricing_suffix(pricing)}"
     metadata = {
         "name": name,
         "max_input_tokens": model.get("maxInputTokens"),

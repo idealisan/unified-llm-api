@@ -154,8 +154,7 @@ class TestCatalog(unittest.TestCase):
             "price": 1.5, "inputCost": 2, "priceFactor": 0.5,
         })
         self.assertEqual(model["id"], "m1")
-        self.assertEqual(model["metadata"]["name"],
-                         "Model 1 · price=1.5 · inputCost=2 · priceFactor=0.5")
+        self.assertEqual(model["metadata"]["name"], "Model 1 - 1.5 - 2 - 0.5")
 
     def test_no_pricing_key_when_absent(self):
         model = to_openai_models({"models": [{"id": "m1", "name": "Model 1"}]})["data"][0]
