@@ -53,6 +53,13 @@ PAGE = r"""<!DOCTYPE html>
   .tab { padding:8px 14px; border:0; border-bottom:2px solid transparent; background:none; color:var(--mut); font-weight:600; cursor:pointer; }
   .tab.active { color:var(--fg); border-bottom-color:#2563eb; }
   .tab-panel[hidden] { display:none; }
+  .model-table { margin-top:10px; }
+  .model-table th { text-transform:uppercase; letter-spacing:.04em; }
+  .model-table td { padding:8px 6px; border-top:1px solid var(--line); vertical-align:middle; }
+  .model-table tr:hover td { background:rgba(127,127,127,.08); }
+  .model-id { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-weight:600; }
+  .model-num { font-variant-numeric:tabular-nums; }
+  .badge { display:inline-block; padding:2px 9px; border-radius:999px; background:rgba(37,99,235,.12); color:#2563eb; font-size:12px; }
 </style>
 </head>
 <body>
@@ -88,8 +95,15 @@ PAGE = r"""<!DOCTYPE html>
     </div>
 
     <div class="card">
-      <label>当前模型列表（来自 /v1/models）</label>
-      <pre id="models">尚未查询</pre>
+      <div class="actions" style="justify-content:space-between">
+        <label style="margin:0">当前模型列表（来自 /v1/models）</label>
+        <span id="models-count" class="hint">尚未查询</span>
+      </div>
+      <div id="models" class="hint" style="margin-top:10px">尚未查询</div>
+      <table id="models-table" class="model-table" hidden>
+        <thead><tr><th>模型 ID</th><th style="width:130px">最大上下文</th><th style="width:150px">Owner</th><th id="models-price-th" style="width:200px" hidden>价格 / 费率</th></tr></thead>
+        <tbody id="models-body"></tbody>
+      </table>
     </div>
   </div>
 
@@ -456,14 +470,61 @@ async function testConn() {
     msg(d.ok ? ('连接成功，发现 ' + d.models + ' 个模型') : ('连接失败: ' + d.error), d.ok ? 'ok' : 'err');
   } catch (e) { msg('测试失败: ' + e, 'err'); }
 }
+function formatPricing(value) {
+  if (value == null || value === '') return '-';
+  if (typeof value === 'number' || typeof value === 'string') return String(value);
+  if (Array.isArray(value)) return value.map(formatPricing).join(' / ');
+  if (typeof value === 'object') {
+    const parts = Object.entries(value).map(([k, v]) => k + ': ' + formatPricing(v));
+    return parts.length ? parts.join(' · ') : '-';
+  }
+  return '-';
+}
+function renderModels(d) {
+  const body = $('models-body');
+  body.innerHTML = '';
+  const models = d && Array.isArray(d.data) ? d.data : [];
+  if (!models.length) {
+    $('models-table').hidden = true;
+    $('models').hidden = false;
+    $('models').textContent = '暂无模型';
+    $('models-count').textContent = '';
+    return;
+  }
+  $('models-table').hidden = false;
+  $('models').hidden = true;
+  $('models-count').textContent = models.length + ' 个模型';
+  const withPrice = models.some(m => (m.metadata || {}).pricing);
+  $('models-price-th').hidden = !withPrice;
+  models.forEach(m => {
+    const tr = document.createElement('tr');
+    const idCell = document.createElement('td');
+    const id = document.createElement('span'); id.className = 'model-id'; id.textContent = m.id || '-';
+    idCell.appendChild(id);
+    const ctx = document.createElement('td'); ctx.className = 'model-num';
+    ctx.textContent = m.max_model_len != null ? Number(m.max_model_len).toLocaleString() : '-';
+    const ownerCell = document.createElement('td');
+    const badge = document.createElement('span'); badge.className = 'badge'; badge.textContent = m.owned_by || '-';
+    ownerCell.appendChild(badge);
+    tr.append(idCell, ctx, ownerCell);
+    if (withPrice) {
+      const price = document.createElement('td'); price.className = 'model-num';
+      price.textContent = formatPricing((m.metadata || {}).pricing);
+      tr.appendChild(price);
+    }
+    body.appendChild(tr);
+  });
+}
 async function loadModels() {
   try {
     const r = await fetch('/v1/models');
-    const d = await r.json();
-    $('models').textContent = d.data
-      ? d.data.map(m => m.id + '  max_model_len=' + m.max_model_len + '  owned_by=' + m.owned_by).join('\n')
-      : JSON.stringify(d, null, 2);
-  } catch (e) { $('models').textContent = '查询失败: ' + e; }
+    renderModels(await r.json());
+  } catch (e) {
+    $('models-table').hidden = true;
+    $('models').hidden = false;
+    $('models').textContent = '查询失败: ' + e;
+    $('models-count').textContent = '';
+  }
 }
 load();
 </script>

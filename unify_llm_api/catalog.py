@@ -8,8 +8,20 @@ from .errors import require
 
 _EXCLUDED_TAGS = {"text-to-image", "text-to-video", "image-to-video"}
 _ALLOWED_EFFORTS = {"minimal", "low", "medium", "high", "xhigh", "max"}
+# 上游模型里与价格/费率相关的字段（大小写不敏感，按子串匹配）。
+_PRICE_MARKERS = ("price", "cost", "rate", "factor", "charge", "credit", "billing")
 # vLLM 客户端（如 OpenCode）的模型发现只收录 owner 为 vllm 的模型卡。
 VLLM_OWNER = "vllm"
+
+
+def _pricing(model: dict) -> dict:
+    """收集上游模型里的价格/费率字段，供管理界面模型列表展示。"""
+    result = {}
+    for key, value in model.items():
+        if isinstance(key, str) and any(marker in key.lower() for marker in _PRICE_MARKERS):
+            if value is not None and value != "" and value != {} and value != []:
+                result[key] = value
+    return result
 
 
 def _efforts(reasoning: dict) -> list[str]:
@@ -66,6 +78,19 @@ def to_openai_model(model: dict) -> dict:
     """单个模型 -> OpenAI Model 对象。"""
     reasoning = model.get("reasoning") or {}
     context = model.get("contextWindow") or {}
+    metadata = {
+        "name": model.get("name", model["id"]),
+        "max_input_tokens": model.get("maxInputTokens"),
+        "max_output_tokens": model.get("maxOutputTokens"),
+        "reasoning_efforts": _efforts(reasoning),
+        "default_reasoning_effort": reasoning.get("defaultEffort") or reasoning.get("effort"),
+        "supports_tools": bool(model.get("supportsToolCall")),
+        "supports_images": bool(model.get("supportsImages")),
+        "context_lengths": context.get("supportedLengths", []),
+    }
+    pricing = _pricing(model)
+    if pricing:
+        metadata["pricing"] = pricing
     return {
         "id": model["id"],
         "object": "model",
@@ -74,16 +99,7 @@ def to_openai_model(model: dict) -> dict:
         "root": model["id"],
         "parent": None,
         "max_model_len": model.get("maxInputTokens"),
-        "metadata": {
-            "name": model.get("name", model["id"]),
-            "max_input_tokens": model.get("maxInputTokens"),
-            "max_output_tokens": model.get("maxOutputTokens"),
-            "reasoning_efforts": _efforts(reasoning),
-            "default_reasoning_effort": reasoning.get("defaultEffort") or reasoning.get("effort"),
-            "supports_tools": bool(model.get("supportsToolCall")),
-            "supports_images": bool(model.get("supportsImages")),
-            "context_lengths": context.get("supportedLengths", []),
-        },
+        "metadata": metadata,
     }
 
 

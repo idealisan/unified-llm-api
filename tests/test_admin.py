@@ -64,6 +64,9 @@ class TestAdmin(unittest.IsolatedAsyncioTestCase):
         self.assertIn("updateProviderFields()", text)
         self.assertIn('id="field-base-url"', text)
         self.assertIn('id="headers-card"', text)
+        self.assertIn('id="models-table"', text)
+        self.assertIn("renderModels(", text)
+        self.assertIn('id="models-price-th"', text)
 
     async def _add_second(self, headers=None, extras=None) -> int:
         payload = {

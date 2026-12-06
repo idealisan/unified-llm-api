@@ -144,6 +144,20 @@ class TestCatalog(unittest.TestCase):
         self.assertEqual(model["max_model_len"], 100)
         self.assertTrue(model["metadata"]["supports_tools"])
 
+    def test_pricing_fields_are_preserved(self):
+        product = {"models": [{
+            "id": "m1", "name": "Model 1",
+            "price": 1.5, "inputCost": 2, "priceFactor": 0.5,
+        }]}
+        model = to_openai_models(product)["data"][0]
+        self.assertEqual(model["metadata"]["pricing"], {
+            "price": 1.5, "inputCost": 2, "priceFactor": 0.5,
+        })
+
+    def test_no_pricing_key_when_absent(self):
+        model = to_openai_models({"models": [{"id": "m1"}]})["data"][0]
+        self.assertNotIn("pricing", model["metadata"])
+
     def test_single_effort_field_is_supported(self):
         product = {
             "models": [{"id": "m1", "reasoning": {"effort": "high"}}],
