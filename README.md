@@ -97,11 +97,11 @@ Ollama 原生端点按官方协议返回：`/api/tags` 给出 `models` 列表，
 
 ### 用量统计
 
-- 按 **整个项目 / provider（按 provider 名称）/ model（按模型 ID）** 三个维度统计请求数与输入、输出、总 token 数。
+- 按 **整个项目 / provider（按 provider 名称）/ model（按 `provider/模型ID`）** 三个维度统计请求数与输入、输出、总 token 数；同名模型来自不同 provider 时分开显示。
 - 同时提供三个时间视角：**总体（不考虑时间）、按本地自然日、按本地自然月**，按请求完成时的本地日期/月份归档。
 - 解析逻辑在 `ProviderAdapter.usage_from_chunk()` 基类默认方法里，具体 provider 无需实现；统计探针只在网关的公共 chunk 流一处，OpenAI 流式/非流式与 Ollama 原生端点共用。
-- 只统计完整成功的请求；失败或中途断开的请求不计入。统计写库失败不会影响对话，数据每 60 秒刷盘一次并在退出时落库，重启后保留。
-- 数据写在 `providers_configuration.db` 的 `usage` 表，不记录任何消息正文或凭据。管理页「用量统计」Tab 可查看，`GET /api/usage` 返回 JSON 快照。
+- 只统计完整成功的请求；失败或中途断开的请求不计入。请求路径只做内存计数、没有任何数据库 I/O；写库在后台线程里每 60 秒刷盘一次并在退出时落库，不拖慢对话，重启后统计保留。统计失败不会影响对话。
+- 数据写在 `providers_configuration.db` 的 `usage` 表，不记录任何消息正文或凭据。管理页「用量统计」Tab 可查看：最近更新显示本地化时间字符串，token 数达到千/百万/十亿量级时自动缩写为 K / M / B；`GET /api/usage` 返回 JSON 快照。
 
 ## 技术栈
 

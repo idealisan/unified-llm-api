@@ -84,6 +84,7 @@ class UsageTracker:
         self.flush_interval = flush_interval
         self.data: dict[tuple[str, str, str, str], UsageCounters] = {}
         self.updated_at = ""
+        self.updated_at_local = ""
         self._task: asyncio.Task | None = None
         self._cell("all_time", "*", "project", "*")
 
@@ -115,11 +116,14 @@ class UsageTracker:
             periods = (("all_time", "*"),
                        ("daily", now.strftime("%Y-%m-%d")),
                        ("monthly", now.strftime("%Y-%m")))
-            scopes = (("project", "*"), ("provider", provider), ("model", model))
+            # 模型维度带 provider 前缀，区分不同上游提供的同名模型。
+            scopes = (("project", "*"), ("provider", provider),
+                      ("model", f"{provider}/{model}"))
             for period, period_key in periods:
                 for scope, key in scopes:
                     self._cell(period, period_key, scope, key).merge(entry)
             self.updated_at = now.isoformat(timespec="seconds")
+            self.updated_at_local = now.strftime("%Y年%m月%d日 %H:%M:%S")
         except Exception:
             logger.warning("记录 token 用量失败", exc_info=True)
 
@@ -152,6 +156,7 @@ class UsageTracker:
             "daily": dict(sorted(daily.items())),
             "monthly": dict(sorted(monthly.items())),
             "updated_at": self.updated_at,
+            "updated_at_local": self.updated_at_local,
         }
 
     async def start(self) -> None:
@@ -171,7 +176,7 @@ class UsageTracker:
             self._task = None
         if self.path is not None:
             try:
-                await asyncio.to_thread(self._flush)
+                await self._flush()
             except Exception:
                 logger.warning("保存 token 用量统计失败", exc_info=True)
 
@@ -189,12 +194,17 @@ class UsageTracker:
             cell.completion_tokens = completion
             cell.total_tokens = total
 
-    def _flush(self) -> None:
+    async def _flush(self) -> None:
+        # 在事件循环里取出一份不可变快照（数据量极小），SQLite I/O 交给线程池，
+        # 不阻塞请求；快照也避免写库线程与请求线程同时改字典。
         rows = [
             (period, period_key, scope, key, value.requests, value.prompt_tokens,
              value.completion_tokens, value.total_tokens)
             for (period, period_key, scope, key), value in sorted(self.data.items())
         ]
+        await asyncio.to_thread(self._write_rows, rows)
+
+    def _write_rows(self, rows: list[tuple]) -> None:
         with self._connect() as conn:
             conn.execute(_TABLE)
             conn.executemany(
@@ -213,7 +223,7 @@ class UsageTracker:
             while True:
                 await asyncio.sleep(self.flush_interval)
                 try:
-                    await asyncio.to_thread(self._flush)
+                    await self._flush()
                 except Exception:
                     logger.warning("保存 token 用量统计失败", exc_info=True)
         except asyncio.CancelledError:

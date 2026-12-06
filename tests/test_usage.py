@@ -65,11 +65,22 @@ class TestUsageTracker(unittest.IsolatedAsyncioTestCase):
                     "total_tokens": 33}
         self.assertEqual(snap["all_time"]["project"], expected)
         self.assertEqual(snap["all_time"]["providers"]["workbuddy"], expected)
-        self.assertEqual(snap["all_time"]["models"]["m1"], expected)
+        self.assertEqual(snap["all_time"]["models"]["workbuddy/m1"], expected)
         now = datetime.now().astimezone()
         self.assertEqual(snap["daily"][now.strftime("%Y-%m-%d")]["project"], expected)
         self.assertEqual(snap["monthly"][now.strftime("%Y-%m")]["project"], expected)
         self.assertTrue(snap["updated_at"])
+        self.assertRegex(snap["updated_at_local"],
+                         r"^\d{4}年\d{2}月\d{2}日 \d{2}:\d{2}:\d{2}$")
+
+    async def test_same_model_from_two_providers_is_separate(self) -> None:
+        self._record(3, 4)
+        self.tracker.record("tencent_cnb", "m1", UsageCounters(
+            prompt_tokens=5, completion_tokens=6, total_tokens=11,
+        ))
+        snap = self.tracker.snapshot()
+        self.assertEqual(snap["all_time"]["models"]["workbuddy/m1"]["total_tokens"], 7)
+        self.assertEqual(snap["all_time"]["models"]["tencent_cnb/m1"]["total_tokens"], 11)
 
     async def test_persist_in_same_db_as_config(self) -> None:
         store = ConfigStore(self.db)

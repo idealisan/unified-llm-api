@@ -114,7 +114,7 @@ class TestGateway(unittest.IsolatedAsyncioTestCase):
                     "total_tokens": 3}
         self.assertEqual(usage["all_time"]["project"], expected)
         self.assertEqual(usage["all_time"]["providers"]["custom"], expected)
-        self.assertEqual(usage["all_time"]["models"]["m1"], expected)
+        self.assertEqual(usage["all_time"]["models"]["custom/m1"], expected)
 
     async def test_usage_streaming_without_client_include_usage(self) -> None:
         resp = await self.gateway.post("/v1/chat/completions", json={
@@ -129,6 +129,21 @@ class TestGateway(unittest.IsolatedAsyncioTestCase):
         usage = await self._usage()
         self.assertEqual(usage["all_time"]["project"]["requests"], 1)
         self.assertEqual(usage["all_time"]["project"]["total_tokens"], 3)
+
+    async def test_no_db_write_in_request_path(self) -> None:
+        from unittest.mock import patch
+
+        from unify_llm_api.usage import UsageTracker
+
+        with patch.object(UsageTracker, "_write_rows",
+                          side_effect=AssertionError("请求路径不应写库")) as write:
+            resp = await self.gateway.post("/v1/chat/completions", json={
+                "model": "m1",
+                "messages": [{"role": "user", "content": "hi"}],
+            })
+            self.assertEqual(resp.status, 200)
+            await resp.json()
+            self.assertEqual(write.call_count, 0)
 
     async def test_failed_request_not_counted(self) -> None:
         resp = await self.gateway.post("/v1/chat/completions", json={

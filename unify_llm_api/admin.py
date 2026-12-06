@@ -613,9 +613,21 @@ async function loadModels() {
     $('models-count').textContent = '';
   }
 }
+function formatTokens(value) {
+  const n = Number(value) || 0;
+  for (const [size, suffix] of [[1e9, 'B'], [1e6, 'M'], [1e3, 'K']]) {
+    if (n >= size) {
+      const scaled = n / size;
+      const text = scaled < 10 ? scaled.toFixed(1).replace(/\.0$/, '') : String(Math.round(scaled));
+      return text + suffix;
+    }
+  }
+  return String(n);
+}
 function usageRow(label, value) {
   const tr = document.createElement('tr');
-  [label, value.requests, value.prompt_tokens, value.completion_tokens, value.total_tokens]
+  [label, value.requests, formatTokens(value.prompt_tokens),
+    formatTokens(value.completion_tokens), formatTokens(value.total_tokens)]
     .forEach(text => {
       const td = document.createElement('td');
       td.textContent = text;
@@ -650,8 +662,9 @@ async function loadUsage() {
     if (!r.ok) throw new Error('HTTP ' + r.status);
     usageData = await r.json();
     $('usage-msg').textContent = '';
-    $('usage-updated').textContent = usageData.updated_at
-      ? '最近更新：' + usageData.updated_at : '尚无统计';
+    const updated = usageData.updated_at_local
+      || (usageData.updated_at ? new Date(usageData.updated_at).toLocaleString('zh-CN') : '');
+    $('usage-updated').textContent = updated ? '最近更新：' + updated : '尚无统计';
     showUsage(usageView);
   } catch (e) {
     $('usage-msg').textContent = '查询失败: ' + e;
