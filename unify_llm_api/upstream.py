@@ -52,11 +52,13 @@ class Upstream:
 
     async def post_stream(self, path: str, body: dict) -> Any:
         """发起流式 POST，返回原始响应（由调用方读取）。"""
+        # 先取鉴权头：WorkBuddy 会按账号 region 调整 config.base_url。
+        headers = await self._request_headers()
         try:
             response = await self._session().post(
                 self.config.url(path),
                 json=body,
-                headers=await self._request_headers(),
+                headers=headers,
                 allow_redirects=False,
             )
         except TimeoutError as exc:
@@ -69,10 +71,12 @@ class Upstream:
 
     async def get_json(self, path: str) -> dict:
         """发起 GET 并解析 JSON。"""
+        # 先取鉴权头：WorkBuddy 会按账号 region 调整 config.base_url。
+        headers = await self._request_headers()
         try:
             async with self._session().get(
                 self.config.url(path),
-                headers=await self._request_headers(),
+                headers=headers,
                 allow_redirects=False,
             ) as response:
                 if not 200 <= response.status < 300:

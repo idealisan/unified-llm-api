@@ -99,7 +99,7 @@ PAGE = r"""<!DOCTYPE html>
       <div class="grid">
         <div>
           <label for="provider">提供商预设</label>
-          <select id="provider"></select>
+          <select id="provider" onchange="updateProviderFields(); updateWbCard()"></select>
           <div class="hint">选择预设会自动带出默认地址与路径，仍可手动修改。留空为通用模式。</div>
         </div>
         <div>
@@ -117,7 +117,7 @@ PAGE = r"""<!DOCTYPE html>
             <span>从环境变量读取代理（HTTP_PROXY / HTTPS_PROXY / NO_PROXY）</span>
           </label>
         </div>
-        <div>
+        <div id="field-base-url">
           <label for="base_url">上游 base_url</label>
           <input id="base_url" type="text" placeholder="https://api.example.com">
         </div>
@@ -130,11 +130,11 @@ PAGE = r"""<!DOCTYPE html>
           <input id="max_context_tokens" type="number" min="1" step="1" placeholder="留空不限制">
           <div class="hint">限制后模型卡的 max_model_len / max_input_tokens 不超过该值，可缩小窗口、节省费用。</div>
         </div>
-        <div>
+        <div id="field-chat-path">
           <label for="chat_path">对话接口路径</label>
           <input id="chat_path" type="text">
         </div>
-        <div>
+        <div id="field-models-path">
           <label for="models_path">模型列表接口路径</label>
           <input id="models_path" type="text">
         </div>
@@ -150,7 +150,7 @@ PAGE = r"""<!DOCTYPE html>
       </div>
     </div>
 
-    <div class="card">
+    <div class="card" id="headers-card">
       <label>自定义请求头（鉴权、IDE 头等）</label>
       <table>
         <thead><tr><th style="width:32%">名称</th><th>值</th><th style="width:36px"></th></tr></thead>
@@ -218,6 +218,12 @@ function showTab(name) {
   $('panel-form').hidden = name !== 'form';
   $('tab-list-btn').classList.toggle('active', name === 'list');
   $('tab-form-btn').classList.toggle('active', name === 'form');
+}
+function updateProviderFields() {
+  // WorkBuddy 的 URL / 路径 / 请求头由预设固定，不暴露给用户填写。
+  const isWb = $('provider').value === 'workbuddy';
+  ['field-base-url', 'field-chat-path', 'field-models-path', 'headers-card']
+    .forEach(id => { $(id).hidden = isWb; });
 }
 function addHeaderRow(name='', value='') {
   const tr = document.createElement('tr');
@@ -297,6 +303,7 @@ function renderHeaders(headers) {
 }
 function fillForm(d) {
   $('provider').value = d.provider || '';
+  updateProviderFields();
   $('mimic').value = d.mimic || 'vllm';
   onMimicChange();
   $('base_url').value = d.base_url || '';
@@ -390,13 +397,9 @@ function collect() {
     const k = tr.querySelector('.h-name').value.trim();
     if (k) headers[k] = tr.querySelector('.h-value').value;
   });
-  return {
+  const data = {
     provider: $('provider').value || null,
     mimic: $('mimic').value || 'vllm',
-    base_url: $('base_url').value.trim(),
-    headers: headers,
-    chat_path: $('chat_path').value.trim(),
-    models_path: $('models_path').value.trim(),
     timeout: Number($('timeout').value),
     max_context_tokens: $('max_context_tokens').value === '' ? null : Number($('max_context_tokens').value),
     proxy: $('proxy').value.trim() || null,
@@ -404,6 +407,14 @@ function collect() {
     host: $('host').value.trim(),
     port: Number($('port').value)
   };
+  // WorkBuddy 的 URL / 路径 / 请求头由预设固定，不提交，后端自动补全。
+  if ($('provider').value !== 'workbuddy') {
+    data.base_url = $('base_url').value.trim();
+    data.chat_path = $('chat_path').value.trim();
+    data.models_path = $('models_path').value.trim();
+    data.headers = headers;
+  }
+  return data;
 }
 async function load() {
   try {

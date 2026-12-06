@@ -19,6 +19,7 @@
 11. WorkBuddy 授权卡片只在「编辑当前激活的 workbuddy 行」时显示；其他情况隐藏并提示先激活。
 12. Authorization 请求头按既有规则不脱敏，不因本次重构改变。
 13. 每一行都有删除按钮；删除激活行时自动接管到剩下的一条并热重载、更新 `active_id`；删除非激活行不影响当前配置；最后一条不可删除。
+14. provider 为 workbuddy 时，编辑表单隐藏 base_url / chat_path / models_path / 自定义请求头，仅保留代理、环境变量代理开关、最大上下文 Token、模仿服务和网关 timeout/host/port；这些固定项由预设填充并在保存时覆盖旧手工值。国际账号按 region 自动切换上游域名。
 
 ## 实现要点
 

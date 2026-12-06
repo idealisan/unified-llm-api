@@ -61,6 +61,9 @@ class TestAdmin(unittest.IsolatedAsyncioTestCase):
         self.assertIn('<div id="panel-form" class="tab-panel" hidden>', text)
         self.assertIn("beginAdd()", text)
         self.assertIn("beginEdit(s.id)", text)
+        self.assertIn("updateProviderFields()", text)
+        self.assertIn('id="field-base-url"', text)
+        self.assertIn('id="headers-card"', text)
 
     async def _add_second(self, headers=None, extras=None) -> int:
         payload = {
@@ -260,6 +263,22 @@ class TestAdmin(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.store.all()), 1)
         self.assertEqual((await (await self.client.get("/api/config")).json())["active_id"], active_id)
         self.assertEqual((await (await self.client.get("/health")).json())["mimic"], before["mimic"])
+
+    async def test_workbuddy_form_uses_preset_defaults(self) -> None:
+        resp = await self.client.post("/api/providers", json={
+            "provider": "workbuddy",
+            "mimic": "vllm",
+            "timeout": 120,
+            "host": "127.0.0.1",
+            "port": 8000,
+        })
+        self.assertTrue((await resp.json())["ok"])
+        row = next(item["config"] for item in self.store.all()
+                   if not item["config"].get("active"))
+        self.assertEqual(row["base_url"], "https://www.workbuddy.cn")
+        self.assertEqual(row["chat_path"], "/v2/chat/completions")
+        self.assertEqual(row["models_path"], "/v3/config")
+        self.assertIn("X-Product", row["headers"])
 
     async def test_workbuddy_auth_requires_workbuddy_provider(self) -> None:
         resp = await self.client.get("/api/workbuddy/accounts")

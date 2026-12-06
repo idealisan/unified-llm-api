@@ -143,6 +143,18 @@ class TestWorkBuddyAuth(unittest.IsolatedAsyncioTestCase):
         self.auth.remove_account(account_id)
         self.assertEqual(self.auth.accounts(), [])
 
+    async def test_headers_switch_base_url_by_region(self) -> None:
+        row = self._row()
+        row["workbuddy"] = {"accounts": [{
+            "id": "wb_intl", "region": "intl",
+            "auth": {"accessToken": "tok", "expiresAt": 9999999999999},
+            "profile": {"uid": "u2"},
+        }]}
+        self.store.upsert(row, self.row_id)
+        headers = await self.auth.headers()
+        self.assertEqual(headers["Authorization"], "Bearer tok")
+        self.assertEqual(self.config.base_url, REGIONS["intl"]["endpoint"])
+
     def test_auth_values(self) -> None:
         values = auth_values({"accessToken": "a", "expiresIn": 60})
         self.assertIsNotNone(values["expiresAt"])
