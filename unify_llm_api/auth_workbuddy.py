@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import time
 import uuid
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
@@ -33,6 +34,7 @@ REGIONS = {
     },
 }
 VERSION = "5.6.2"
+logger = logging.getLogger("unify_llm_api.auth")
 _OK_CODES = (None, 0, 200, "0", "200")
 _TRUSTED_HOSTS = {
     "www.workbuddy.cn", "www.workbuddy.ai", "www.codebuddy.cn",
@@ -255,6 +257,7 @@ class WorkBuddyAuth:
                 "auth": pending["auth"], "profile": user,
             }
             self._upsert_account(record)
+            logger.info("WorkBuddy 授权完成 account_id=%s region=%s", record["id"], region)
             result = {"status": "complete", "account_id": record["id"],
                       "region": region, "account": user}
             pending["result"] = result
@@ -338,6 +341,8 @@ class WorkBuddyAuth:
                 try:
                     auth = await self._refresh(account)
                 except Exception:
+                    logger.warning("刷新 WorkBuddy 令牌失败 account_id=%s",
+                                   account.get("id"), exc_info=True)
                     continue
                 if not auth:
                     continue

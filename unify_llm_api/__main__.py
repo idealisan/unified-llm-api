@@ -4,12 +4,30 @@ from __future__ import annotations
 
 import argparse
 import logging
+from logging.handlers import RotatingFileHandler
+from pathlib import Path
 
 from aiohttp import web
 
 from .config import load_stored_config
 from .profiles import get_profile
 from .server import create_app
+
+LOG_PATH = Path("logs/gateway.log")
+LOG_MAX_BYTES = 5 * 1024 * 1024  # 单文件 5 MB，超过后轮转
+LOG_BACKUPS = 3
+
+
+def _setup_logging() -> None:
+    LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    formatter = logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
+    file_handler = RotatingFileHandler(
+        LOG_PATH, maxBytes=LOG_MAX_BYTES, backupCount=LOG_BACKUPS, encoding="utf-8"
+    )
+    file_handler.setFormatter(formatter)
+    stream_handler = logging.StreamHandler()
+    stream_handler.setFormatter(formatter)
+    logging.basicConfig(level=logging.INFO, handlers=[file_handler, stream_handler])
 
 
 def main() -> None:
@@ -22,7 +40,7 @@ def main() -> None:
     parser.add_argument("--port", type=int, help="监听端口，覆盖数据库配置")
     args = parser.parse_args()
 
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    _setup_logging()
     config = load_stored_config(args.db, args.config)
     if args.mimic:
         config.mimic = args.mimic

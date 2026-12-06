@@ -119,6 +119,8 @@ pip install -r requirements.txt
 python -m unify_llm_api
 ```
 
+运行日志同时输出到终端和 `logs/gateway.log`，单文件超过 5 MB 自动轮转（保留 3 个备份）。日志只记录 ID、时间、错误码等元数据，不记录令牌或消息正文。
+
 默认模仿 vLLM，监听 `127.0.0.1:8000`。启动后打开 **http://127.0.0.1:8000/ui/** 即可用网页管理配置，无需手写 `config.json`。
 
 用 `--mimic` 或管理界面的「模仿的服务」下拉框切换目标：vLLM(8000) / Ollama(11434) / LM Studio(1234)。端口也可单独用 `--port` 覆盖。

@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import json
+import logging
 
 from aiohttp import web
 
 from .config import MASK, Config, config_from_data
 from .errors import GatewayError, require
 from .profiles import list_profiles
-from .providers import PROVIDERS
+from .providers import PROVIDERS, get_adapter
 from .upstream import Upstream
+
+logger = logging.getLogger("unify_llm_api.admin")
 
 PAGE = r"""<!DOCTYPE html>
 <html lang="zh-CN">
@@ -631,6 +634,8 @@ def register_admin(app: web.Application, gateway) -> None:
             payload["active"] = True
             gateway.active_id = gateway.store.upsert(payload, gateway.active_id)
         await gateway.reload(config)
+        logger.info("保存配置 row_id=%s provider=%s mimic=%s",
+                    gateway.active_id, config.provider, config.mimic)
         return _json({
             "ok": True,
             "config": config.to_dict(mask_secrets=True),
@@ -647,13 +652,15 @@ def register_admin(app: web.Application, gateway) -> None:
             config = config_from_data(_restore_masks(body, gateway.config), apply_env=False)
         else:
             config = gateway.config
-        upstream = Upstream(config, gateway.adapter)
+        adapter = get_adapter(config.provider)
+        upstream = Upstream(config, adapter, gateway.auth if config is gateway.config else None)
         await upstream.start()
         try:
             product = await upstream.get_json(config.models_path)
-            ids = [m["id"] for m in gateway.adapter.to_openai_models(product)["data"]]
+            ids = [m["id"] for m in adapter.to_openai_models(product)["data"]]
             return _json({"ok": True, "models": len(ids), "ids": ids})
         except Exception as exc:
+            logger.warning("测试上游连接失败 provider=%s", config.provider, exc_info=True)
             return _json({"ok": False, "error": str(exc)})
         finally:
             await upstream.close()
@@ -667,7 +674,8 @@ def register_admin(app: web.Application, gateway) -> None:
         config = config_from_data(_restore_masks(body, gateway.config), apply_env=False)
         payload = config.to_dict()
         payload["active"] = False
-        gateway.store.upsert(payload)
+        new_id = gateway.store.upsert(payload)
+        logger.info("新增配置 row_id=%s provider=%s", new_id, config.provider)
         return _json({"ok": True, "saved": _saved_list(gateway)})
 
     async def get_provider(req: web.Request) -> web.Response:
@@ -711,6 +719,7 @@ def register_admin(app: web.Application, gateway) -> None:
             # 非激活行只落库，不热重载也不改激活指针。
             payload["active"] = was_active
             gateway.store.upsert(payload, row_id)
+        logger.info("编辑配置 row_id=%s provider=%s active=%s", row_id, config.provider, was_active)
         return _json({
             "ok": True,
             "saved": _saved_list(gateway),
@@ -731,6 +740,7 @@ def register_admin(app: web.Application, gateway) -> None:
         config = config_from_data(row["config"], apply_env=False)
         gateway.active_id = row_id
         await gateway.reload(config)
+        logger.info("激活配置 row_id=%s provider=%s", row_id, config.provider)
         return _json({"ok": True, "config": config.to_dict(mask_secrets=True),
                       "saved": _saved_list(gateway)})
 
@@ -755,6 +765,8 @@ def register_admin(app: web.Application, gateway) -> None:
             config = config_from_data(takeover["config"], apply_env=False)
             gateway.active_id = takeover_id
             await gateway.reload(config)
+        logger.info("删除配置 row_id=%s takeover_id=%s active_id=%s",
+                    row_id, takeover_id, gateway.active_id)
         return _json({"ok": True, "saved": _saved_list(gateway),
                       "active_id": gateway.active_id, "takeover_id": takeover_id})
 

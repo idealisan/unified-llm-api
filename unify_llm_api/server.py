@@ -71,6 +71,8 @@ class Gateway:
         self.auth = self._make_auth(config)
         self.upstream = Upstream(config, self.adapter, self.auth)
         await self.upstream.start()
+        logger.info("热重载配置 provider=%s mimic=%s host=%s port=%s",
+                    config.provider, config.mimic, config.host, config.port)
 
     async def health(self, _req: web.Request) -> web.Response:
         return jresponse(self.profile.health({

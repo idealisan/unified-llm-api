@@ -166,6 +166,10 @@ class TestCatalog(unittest.TestCase):
         self.assertEqual(model["metadata"]["reasoning_efforts"], ["high"])
         self.assertEqual(model["metadata"]["default_reasoning_effort"], "high")
 
+    def test_null_models_and_data_are_tolerated(self):
+        self.assertEqual(to_openai_models({"models": None})["data"], [])
+        self.assertEqual(to_openai_models({"code": 0, "data": None})["data"], [])
+
     def test_find_model(self):
         self.assertIsNotNone(find_model(self.PRODUCT, "m1"))
         self.assertIsNone(find_model(self.PRODUCT, "m2"))

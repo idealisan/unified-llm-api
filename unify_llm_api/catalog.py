@@ -37,7 +37,8 @@ def unwrap_product(body: dict) -> dict:
     require(isinstance(body, dict), "上游模型配置必须是 JSON 对象", 502, "invalid_catalog")
     require(not body.get("error") and body.get("code") in (None, 0, 200, "0", "200"),
             str(body.get("msg") or "上游返回错误"), 502, "upstream_error")
-    return body.get("data", body)
+    data = body.get("data")
+    return data if isinstance(data, dict) else body
 
 
 def visible(product: dict) -> list[dict]:
@@ -55,7 +56,8 @@ def visible(product: dict) -> list[dict]:
     elif available:
         ids = available
     else:
-        ids = {m.get("id") for m in product.get("models", []) if isinstance(m.get("id"), str)}
+        ids = {m.get("id") for m in (product.get("models") or [])
+               if isinstance(m, dict) and isinstance(m.get("id"), str)}
 
     result: dict[str, dict] = {}
     for model in product.get("models") or []:
