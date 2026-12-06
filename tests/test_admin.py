@@ -70,6 +70,8 @@ class TestAdmin(unittest.IsolatedAsyncioTestCase):
         self.assertIn('data-sort="name"', text)
         self.assertIn('data-sort="price"', text)
         self.assertIn("sortModels(", text)
+        self.assertIn('id="name"', text)
+        self.assertIn("配置名称（可选）", text)
 
     async def _add_second(self, headers=None, extras=None) -> int:
         payload = {
@@ -89,6 +91,25 @@ class TestAdmin(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(data["active"])
         self.assertEqual(data["headers"]["Authorization"], "Bearer second")
         self.assertEqual(data["headers"]["X-Api-Key"], MASK)
+
+    async def test_name_saved_listed_edited_and_activated(self) -> None:
+        second_id = await self._add_second(extras={"provider": "workbuddy", "name": "备用账号"})
+        saved = (await (await self.client.get("/api/config")).json())["saved"]
+        row = next(item for item in saved if item["id"] == second_id)
+        self.assertEqual(row["name"], "备用账号")
+        data = await (await self.client.get(f"/api/providers/{second_id}")).json()
+        self.assertEqual(data["name"], "备用账号")
+        resp = await self.client.post(f"/api/providers/{second_id}", json={
+            "base_url": str(self.upstream.make_url("")),
+            "name": "改名后",
+            "provider": "workbuddy",
+        })
+        self.assertTrue((await resp.json())["ok"])
+        self.assertEqual((await (await self.client.get(
+            f"/api/providers/{second_id}")).json())["name"], "改名后")
+        await self.client.post(f"/api/providers/{second_id}/activate")
+        self.assertEqual((await (await self.client.get(
+            "/api/config")).json())["name"], "改名后")
 
     async def test_provider_by_id_invalid_and_missing(self) -> None:
         resp = await self.client.get("/api/providers/abc")

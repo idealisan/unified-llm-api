@@ -97,7 +97,7 @@ Ollama 原生端点按官方协议返回：`/api/tags` 给出 `models` 列表，
 
 ### 用量统计
 
-- 按 **整个项目 / provider（按 provider 名称）/ model（按 `provider/模型ID`）** 三个维度统计请求数与输入、输出、总 token 数；同名模型来自不同 provider 时分开显示。
+- 按 **整个项目 / provider（按配置的 `name`，留空时用 provider 预设名）/ model（按 `provider/模型ID`）** 三个维度统计请求数与输入、输出、总 token 数；同名模型来自不同 provider 时分开显示。
 - 同时提供三个时间视角：**总体（不考虑时间）、按本地自然日、按本地自然月**，按请求完成时的本地日期/月份归档。
 - 解析逻辑在 `ProviderAdapter.usage_from_chunk()` 基类默认方法里，具体 provider 无需实现；统计探针只在网关的公共 chunk 流一处，OpenAI 流式/非流式与 Ollama 原生端点共用。
 - 只统计完整成功的请求；失败或中途断开的请求不计入。请求路径只做内存计数、没有任何数据库 I/O；写库在后台线程里每 60 秒刷盘一次并在退出时落库，不拖慢对话，重启后统计保留。统计失败不会影响对话。
@@ -168,6 +168,7 @@ configs
 ```
 
 - `provider`：内置提供商预设名。当前支持 `tencent_cnb`（腾讯云原生构建）与 `workbuddy`。预设提供该上游的 `base_url`、`chat_path`、`models_path` 及 IDE 风格固定 header，本地配置只需提供鉴权 token。不填则按通用模式，需自行给出 `base_url` 等字段。
+- `name`：可选的配置名称/ID（1-64 字符）。同一 provider 类型可保存多行，用 `name` 区分；管理页列表显示它，用量统计里的 provider 名称也用它（留空时才回退到 provider 预设名）。
 - `mimic`：对外模仿的服务，可选 `vllm`（默认）、`ollama`、`lmstudio`。决定默认端口与模型卡 `owned_by`；原生端点始终可用。
 - `headers`：**自定义请求头**，按需填写，同名项会覆盖预设值。若上游不使用标准 Bearer Token，可在这里放任意鉴权头（如 `X-Api-Key`）。网关不做任何鉴权处理。
 - `base_url` / `chat_path` / `models_path`：通用模式下手动指定上游地址与接口路径。
@@ -190,7 +191,7 @@ configs
 
 代理只作用于网关发往上游的请求，不影响客户端访问网关本身。
 
-环境变量：`UNIFY_CONFIG_DB`、`UNIFY_CONFIG`（旧配置迁移路径）、`UNIFY_PROVIDER`、`UNIFY_MIMIC`、`UNIFY_BASE_URL`、`UNIFY_HEADERS`（JSON 字符串）、`UNIFY_CHAT_PATH`、`UNIFY_MODELS_PATH`、`UNIFY_TIMEOUT`、`UNIFY_MAX_CONTEXT_TOKENS`、`UNIFY_HOST`、`UNIFY_PORT`、`UNIFY_PROXY`、`UNIFY_TRUST_ENV_PROXY`。
+环境变量：`UNIFY_CONFIG_DB`、`UNIFY_CONFIG`（旧配置迁移路径）、`UNIFY_PROVIDER`、`UNIFY_NAME`、`UNIFY_MIMIC`、`UNIFY_BASE_URL`、`UNIFY_HEADERS`（JSON 字符串）、`UNIFY_CHAT_PATH`、`UNIFY_MODELS_PATH`、`UNIFY_TIMEOUT`、`UNIFY_MAX_CONTEXT_TOKENS`、`UNIFY_HOST`、`UNIFY_PORT`、`UNIFY_PROXY`、`UNIFY_TRUST_ENV_PROXY`。
 
 命令行也可覆盖监听地址和数据库路径：
 

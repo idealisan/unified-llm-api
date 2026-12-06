@@ -127,6 +127,11 @@ PAGE = r"""<!DOCTYPE html>
       <h2 id="form-title" style="margin:0 0 14px;font-size:18px">新增配置</h2>
       <div class="grid">
         <div>
+          <label for="name">配置名称（可选）</label>
+          <input id="name" type="text" placeholder="如 workbuddy-主号，留空则用默认名称">
+          <div class="hint">同一 provider 保存多行时用于区分；也是用量统计里显示的 provider 名称。</div>
+        </div>
+        <div>
           <label for="provider">提供商预设</label>
           <select id="provider" onchange="updateProviderFields(); updateWbCard()"></select>
           <div class="hint">选择预设会自动带出默认地址与路径，仍可手动修改。留空为通用模式。</div>
@@ -421,7 +426,7 @@ function renderSaved(saved) {
     row.style.cssText = 'display:flex;align-items:center;gap:10px;padding:6px 0;border-bottom:1px solid var(--line);';
     const name = document.createElement('span');
     name.style.flex = '1';
-    name.textContent = '#' + s.id + '  ' + s.provider + (s.active ? '  （当前）' : '');
+    name.textContent = '#' + s.id + '  ' + (s.name || s.provider) + (s.active ? '  （当前）' : '');
     row.appendChild(name);
     const edit = document.createElement('button'); edit.className='btn'; edit.textContent='编辑';
     edit.onclick = () => beginEdit(s.id); row.appendChild(edit);
@@ -459,6 +464,7 @@ function collect() {
   });
   const data = {
     provider: $('provider').value || null,
+    name: $('name').value.trim() || null,
     mimic: $('mimic').value || 'vllm',
     timeout: Number($('timeout').value),
     max_context_tokens: $('max_context_tokens').value === '' ? null : Number($('max_context_tokens').value),
@@ -730,6 +736,7 @@ def _saved_list(gateway) -> list[dict]:
         {
             "id": row["id"],
             "provider": row["config"].get("provider") or "custom",
+            "name": row["config"].get("name"),
             "active": bool(row["config"].get("active")),
         }
         for row in gateway.store.all()
@@ -788,8 +795,8 @@ def register_admin(app: web.Application, gateway) -> None:
             payload["active"] = True
             gateway.active_id = gateway.store.upsert(payload, gateway.active_id)
         await gateway.reload(config)
-        logger.info("保存配置 row_id=%s provider=%s mimic=%s",
-                    gateway.active_id, config.provider, config.mimic)
+        logger.info("保存配置 row_id=%s provider=%s name=%s mimic=%s",
+                    gateway.active_id, config.provider, config.name, config.mimic)
         return _json({
             "ok": True,
             "config": config.to_dict(mask_secrets=True),
@@ -829,7 +836,7 @@ def register_admin(app: web.Application, gateway) -> None:
         payload = config.to_dict()
         payload["active"] = False
         new_id = gateway.store.upsert(payload)
-        logger.info("新增配置 row_id=%s provider=%s", new_id, config.provider)
+        logger.info("新增配置 row_id=%s provider=%s name=%s", new_id, config.provider, config.name)
         return _json({"ok": True, "saved": _saved_list(gateway)})
 
     async def get_provider(req: web.Request) -> web.Response:

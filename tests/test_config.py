@@ -52,6 +52,21 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(config.headers["X-Product"], "SaaS")
         self.assertEqual(config.headers["Authorization"], "Bearer x")
 
+    def test_name_validation_and_roundtrip(self):
+        config = config_from_data({"base_url": "https://example.com",
+                                   "provider": "workbuddy", "name": "  我的主号  "},
+                                  apply_env=False)
+        self.assertEqual(config.name, "我的主号")
+        self.assertEqual(config.to_dict()["name"], "我的主号")
+        with self.assertRaises(GatewayError):
+            config_from_data({"base_url": "https://example.com", "name": "x" * 65},
+                             apply_env=False)
+        with self.assertRaises(GatewayError):
+            config_from_data({"base_url": "https://example.com", "name": 123}, apply_env=False)
+        with patch.dict(os.environ, {"UNIFY_NAME": "env-name"}, clear=True):
+            self.assertEqual(config_from_data({"base_url": "https://example.com"}).name,
+                             "env-name")
+
     def test_unknown_provider_rejected(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "config.json"

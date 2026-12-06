@@ -51,6 +51,8 @@ def _mask_extras(extras: dict) -> dict:
 class Config:
     base_url: str
     provider: str | None = None
+    # 用户自定义的配置别名：同一 provider 多行时便于识别，也作为统计里的 provider 名。
+    name: str | None = None
     # 对外模仿的本地服务：vllm / ollama / lmstudio。
     mimic: str = "vllm"
     headers: dict[str, str] = field(default_factory=dict)
@@ -94,6 +96,11 @@ class Config:
                     "proxy 必须是合法的 http(s) 代理地址", 500, "invalid_config")
         require(type(self.trust_env_proxy) is bool,
                 "trust_env_proxy 必须是布尔值", 500, "invalid_config")
+        require(self.name is None or
+                (isinstance(self.name, str) and 0 < len(self.name.strip()) <= 64),
+                "name 必须是 1-64 字符的字符串", 500, "invalid_config")
+        if isinstance(self.name, str):
+            self.name = self.name.strip()
 
     def url(self, path: str) -> str:
         return self.base_url + path
@@ -109,6 +116,7 @@ class Config:
         headers = _masked_headers(self.headers) if mask_secrets else dict(self.headers)
         result = {
             "provider": self.provider,
+            "name": self.name,
             "mimic": self.mimic,
             "base_url": self.base_url,
             "headers": headers,
@@ -191,13 +199,14 @@ def config_from_data(data: dict, *, apply_env: bool = True) -> Config:
         proxy = pick("UNIFY_PROXY", "proxy")
 
     known = {
-        "provider", "mimic", "base_url", "headers", "chat_path", "models_path",
+        "provider", "name", "mimic", "base_url", "headers", "chat_path", "models_path",
         "timeout", "max_context_tokens", "host", "port", "proxy", "trust_env_proxy", "active",
     }
     return Config(
         base_url=base_url,
         headers=headers,
         provider=provider,
+        name=pick("UNIFY_NAME", "name"),
         mimic=mimic,
         chat_path=pick("UNIFY_CHAT_PATH", "chat_path", (preset or {}).get("chat_path", DEFAULT_CHAT_PATH)),
         models_path=pick("UNIFY_MODELS_PATH", "models_path", (preset or {}).get("models_path", DEFAULT_MODELS_PATH)),

@@ -120,7 +120,7 @@ class Gateway:
         """上游流式响应 -> 统一的 OpenAI chunk 流；所有客户端协议共用。"""
         # 捕获本次请求使用的 adapter/provider，避免热重载导致统计归属错乱。
         adapter = self.adapter
-        provider = self.config.provider or adapter.name
+        provider = self.config.name or self.config.provider or adapter.name
         upstream_body = adapter.prepare_request(chat)
         response = await self.upstream.post_stream(self.config.chat_path, upstream_body)
         local = UsageCounters()

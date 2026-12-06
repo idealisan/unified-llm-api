@@ -130,6 +130,35 @@ class TestGateway(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(usage["all_time"]["project"]["requests"], 1)
         self.assertEqual(usage["all_time"]["project"]["total_tokens"], 3)
 
+    async def test_usage_provider_uses_config_name(self) -> None:
+        # 单独建一个带 name 的 app：本测试的默认 app 没有预置配置行。
+        from unify_llm_api.config import config_from_data
+        from unify_llm_api.storage import ConfigStore
+
+        named_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(named_dir.cleanup)
+        db = str(Path(named_dir.name) / "providers.db")
+        ConfigStore(db).initialize()
+        config = config_from_data({
+            "base_url": str(self.upstream.make_url("")),
+            "name": "我的主号",
+            "provider": "custom",
+            "headers": {"X-Custom-Auth": "secret"},
+        }, apply_env=False)
+        client = TestClient(TestServer(create_app(config, db)))
+        await client.start_server()
+        self.addCleanup(client.close)
+        resp = await client.post("/v1/chat/completions", json={
+            "model": "m1",
+            "messages": [{"role": "user", "content": "hi"}],
+        })
+        self.assertEqual(resp.status, 200)
+        await resp.json()
+        usage = await (await client.get("/api/usage")).json()
+        self.assertIn("我的主号", usage["all_time"]["providers"])
+        self.assertIn("我的主号/m1", usage["all_time"]["models"])
+        self.assertNotIn("custom/m1", usage["all_time"]["models"])
+
     async def test_no_db_write_in_request_path(self) -> None:
         from unittest.mock import patch
 
