@@ -13,6 +13,7 @@ https://www.workbuddy.ai 并相应覆盖 IDE 相关 header。
 from __future__ import annotations
 
 import copy
+import uuid
 from urllib.parse import urlsplit
 
 from .base import ProviderAdapter
@@ -33,12 +34,39 @@ PRESET = {
 }
 
 
+DEFAULT_SYSTEM_PROMPT = (
+    "You are a helpful assistant. Follow the user instructions and use only the "
+    "tools explicitly provided."
+)
+
+
 class WorkBuddyAdapter(ProviderAdapter):
     name = "workbuddy"
 
     def default_config(self) -> dict:
         return copy.deepcopy(PRESET)
 
-    def request_headers(self, base_url: str) -> dict:
-        # 官方网关按 X-Domain 区分服务域名，必须与实际访问的 host 一致。
-        return {"X-Domain": urlsplit(base_url).netloc}
+    def prepare_request(self, body: dict) -> dict:
+        result = super().prepare_request(body)
+        # 参考 yxxawa/workbuddy_to_api：国际站要求首条消息为 system，
+        # 缺失会被上游拒绝（first message is not system prompt）。
+        if not result.get("messages") or result["messages"][0].get("role") != "system":
+            result["messages"] = [{"role": "system", "content": DEFAULT_SYSTEM_PROMPT},
+                                  *result["messages"]]
+        return result
+
+    def request_headers(self, base_url: str, body: dict | None = None) -> dict:
+        # 渠道头参考 yxxawa/workbuddy_to_api 的 generate()：缺失这些头会被
+        # 上游判为非法请求（11128 / request illegal）。
+        request_id = uuid.uuid4().hex
+        return {
+            "X-Domain": urlsplit(base_url).netloc,
+            "X-Model-ID": (body or {}).get("model", ""),
+            "X-Agent-Intent": "craft",
+            "X-Agent-Purpose": "conversation",
+            "x-codebuddy-request": "1",
+            "X-Private-Data": "true",
+            "X-Conversation-ID": "conv_" + uuid.uuid4().hex,
+            "X-Conversation-Request-ID": request_id,
+            "X-Conversation-Message-ID": request_id,
+        }

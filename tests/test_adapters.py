@@ -35,8 +35,22 @@ class TestAdapters(unittest.TestCase):
         config = adapter.default_config()
         self.assertEqual(config["base_url"], "https://www.workbuddy.cn")
         self.assertEqual(config["headers"]["X-IDE-Type"], "WorkBuddy")
-        self.assertEqual(adapter.request_headers("https://www.workbuddy.ai"),
-                         {"X-Domain": "www.workbuddy.ai"})
+        headers = adapter.request_headers("https://www.workbuddy.ai", {"model": "m1"})
+        self.assertEqual(headers["X-Domain"], "www.workbuddy.ai")
+        self.assertEqual(headers["X-Model-ID"], "m1")
+        self.assertEqual(headers["X-Agent-Intent"], "craft")
+        self.assertEqual(headers["X-Agent-Purpose"], "conversation")
+        self.assertEqual(headers["x-codebuddy-request"], "1")
+        self.assertEqual(headers["X-Private-Data"], "true")
+
+    def test_workbuddy_prepends_system_prompt(self):
+        adapter = get_adapter("workbuddy")
+        body = adapter.prepare_request({
+            "model": "m1", "messages": [{"role": "user", "content": "hi"}],
+        })
+        self.assertEqual(body["messages"][0]["role"], "system")
+        self.assertIn("helpful assistant", body["messages"][0]["content"])
+        self.assertEqual(body["messages"][1]["role"], "user")
 
     def test_dynamic_header_can_be_overridden_by_user(self):
         adapter = get_adapter("workbuddy")

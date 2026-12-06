@@ -323,13 +323,15 @@ class WorkBuddyAuth:
         self._upsert_account(account)
         return refreshed
 
-    async def headers(self) -> dict:
-        """为上游请求生成鉴权 header，并按账号 region 切换上游域名。
+    def _apply_region(self, region: str) -> None:
+        """按账号地区切换上游域名与 X-Domain（参考 upstream 的 X-Domain 约束）。"""
+        settings = REGIONS.get(region) or REGIONS["cn"]
+        self.config.base_url = settings["endpoint"]
+        self.config.headers["X-Domain"] = urlsplit(settings["endpoint"]).netloc
 
-        Upstream 会先取 headers 再拼 URL，因此这里改 config.base_url 能作用于本次请求；
-        X-Domain 由适配器按同一 base_url 生成。
-        """
-        self.config.base_url = REGIONS["cn"]["endpoint"]
+    async def headers(self) -> dict:
+        """为上游请求生成鉴权 header，并按账号 region 切换上游域名。"""
+        self._apply_region("cn")
         now = _now_ms()
         for account in self._accounts():
             auth = account.get("auth") or {}
@@ -347,6 +349,6 @@ class WorkBuddyAuth:
                 if not auth:
                     continue
             region = account.get("region", "cn")
-            self.config.base_url = REGIONS.get(region, REGIONS["cn"])["endpoint"]
+            self._apply_region(region)
             return self._account_headers(auth, account.get("profile") or {})
         return {}

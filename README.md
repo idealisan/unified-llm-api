@@ -58,6 +58,7 @@ Ollama 原生端点按官方协议返回：`/api/tags` 给出 `models` 列表，
 3. 网关依次请求 `/v2/plugin/auth/token` 与 `/v2/plugin/login/account`，拿到 accessToken / refreshToken 和账号资料。
 4. accessToken 到期前自动用 `X-Refresh-Token` 调 `/v2/plugin/auth/token/refresh` 刷新，并同步账号资料。
 5. 对话与模型请求自动附带 `Authorization: Bearer <accessToken>` 及 `X-User-Id` / `X-Enterprise-Id` / `X-Department-Info`。
+6. 对话请求按参考项目补齐渠道头（`X-Model-ID`、`X-Agent-Intent`、`X-Agent-Purpose`、`x-codebuddy-request`、`X-Private-Data`、`X-Conversation-*`），并按账号地区同步 `X-Domain` 与上游域名；首条消息不是 system 时自动补一条默认 system 提示（国际站要求）。缺少这些会被上游以 11128 拒绝。
 
 所有令牌与账号资料都写在**当前 provider 配置行的 JSON 字符串**里（`workbuddy.accounts`），也就是 `providers_configuration.db` 的 `data` 列，不落任何额外文件；管理 API 读取时令牌显示为 `********`。未完成的登录只保存在内存，5 分钟过期。
 

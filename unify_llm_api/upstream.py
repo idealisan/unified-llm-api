@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import json
+import logging
 from typing import Any
 
 from aiohttp import ClientError, ClientSession, ClientTimeout
 
 from .config import Config
 from .errors import GatewayError, require
+
+logger = logging.getLogger("unify_llm_api.upstream")
 
 
 class Upstream:
@@ -35,25 +38,27 @@ class Upstream:
         require(self.session is not None, "网关尚未启动", 500, "internal_error")
         return self.session
 
-    def _headers(self) -> dict[str, str]:
+    def _headers(self, body: dict | None = None) -> dict[str, str]:
         headers = self.config.upstream_headers()
         if self.adapter is not None:
             # 用户本地配置的同名 header 优先于适配器动态生成的值。
-            for key, value in self.adapter.request_headers(self.config.base_url).items():
+            for key, value in self.adapter.request_headers(self.config.base_url, body).items():
                 headers.setdefault(key, value)
         return headers
 
-    async def _request_headers(self) -> dict[str, str]:
-        headers = self._headers()
-        if self.auth is not None:
-            # 授权模块生成的 token / 账号头优先级最高。
-            headers.update(await self.auth.headers())
+    async def _request_headers(self, body: dict | None = None) -> dict[str, str]:
+        # 先让授权模块确定账号 region（会调整 config.base_url / X-Domain），
+        # 再按最终域名生成适配器头，避免 X-Domain 与请求 URL 不一致。
+        auth_headers = await self.auth.headers() if self.auth is not None else {}
+        headers = self._headers(body)
+        # 授权模块生成的 token / 账号头优先级最高。
+        headers.update(auth_headers)
         return headers
 
     async def post_stream(self, path: str, body: dict) -> Any:
         """发起流式 POST，返回原始响应（由调用方读取）。"""
         # 先取鉴权头：WorkBuddy 会按账号 region 调整 config.base_url。
-        headers = await self._request_headers()
+        headers = await self._request_headers(body)
         try:
             response = await self._session().post(
                 self.config.url(path),
@@ -109,4 +114,6 @@ class Upstream:
             message = "上游拒绝请求"
             code = None
         status = response.status if 400 <= response.status < 500 else 502
+        # 只记录错误码与状态码等元数据，不记录上游返回的消息正文。
+        logger.warning("上游返回错误 status=%s upstream_code=%s", response.status, code)
         raise GatewayError(status, str(message)[:500], f"upstream_{code or 'error'}")
