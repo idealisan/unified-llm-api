@@ -182,6 +182,11 @@ def config_from_data(data: dict, *, apply_env: bool = True) -> Config:
                 "trust_env_proxy 必须是布尔值", 500, "invalid_config")
         trust_env_raw = lowered in ("1", "true", "yes", "on")
 
+    # 代理：界面（或配置文件）里显式填写的值优先于环境变量，留空才回退到 UNIFY_PROXY。
+    proxy = data.get("proxy")
+    if proxy is None or proxy == "":
+        proxy = pick("UNIFY_PROXY", "proxy")
+
     known = {
         "provider", "mimic", "base_url", "headers", "chat_path", "models_path",
         "timeout", "max_context_tokens", "host", "port", "proxy", "trust_env_proxy", "active",
@@ -197,14 +202,14 @@ def config_from_data(data: dict, *, apply_env: bool = True) -> Config:
         max_context_tokens=max_context_tokens,
         host=pick("UNIFY_HOST", "host", "127.0.0.1"),
         port=port,
-        proxy=pick("UNIFY_PROXY", "proxy"),
+        proxy=proxy,
         trust_env_proxy=trust_env_raw,
         extras={key: value for key, value in data.items() if key not in known},
     )
 
 
 def load_config(path: str | None = None) -> Config:
-    """从 JSON 文件加载配置，环境变量优先于文件。"""
+    """从 JSON 文件加载配置；环境变量兜底，显式配置的 proxy 优先。"""
     config_path = Path(path or os.environ.get("UNIFY_CONFIG", "config.json"))
     data: dict = {}
     if config_path.exists():

@@ -9,8 +9,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from unify_llm_api.config import MASK, Config, config_from_data, load_config
+from unify_llm_api.config import MASK, Config, config_from_data, load_config, load_stored_config
 from unify_llm_api.errors import GatewayError
+from unify_llm_api.storage import ConfigStore
 
 
 class TestConfig(unittest.TestCase):
@@ -68,6 +69,40 @@ class TestConfig(unittest.TestCase):
                 config = load_config(str(path))
         self.assertEqual(config.proxy, "http://127.0.0.1:10808")
         self.assertTrue(config.trust_env_proxy)
+
+    def test_configured_proxy_takes_priority_over_env(self):
+        with patch.dict(os.environ, {"UNIFY_PROXY": "http://127.0.0.1:10808"}, clear=True):
+            config = config_from_data({
+                "base_url": "https://example.com",
+                "proxy": "http://127.0.0.1:3030",
+            })
+        self.assertEqual(config.proxy, "http://127.0.0.1:3030")
+
+    def test_empty_proxy_falls_back_to_env(self):
+        with patch.dict(os.environ, {"UNIFY_PROXY": "http://127.0.0.1:10808"}, clear=True):
+            config = config_from_data({
+                "base_url": "https://example.com",
+                "proxy": None,
+            })
+        self.assertEqual(config.proxy, "http://127.0.0.1:10808")
+
+    def test_stored_ui_proxy_takes_priority_over_env(self):
+        with tempfile.TemporaryDirectory() as directory:
+            db_path = Path(directory) / "providers.db"
+            store = ConfigStore(db_path)
+            store.initialize()
+            store.upsert({
+                "base_url": "https://example.com",
+                "proxy": "http://127.0.0.1:3030",
+                "active": True,
+            })
+            env = {
+                "UNIFY_CONFIG_DB": str(db_path),
+                "UNIFY_PROXY": "http://127.0.0.1:10808",
+            }
+            with patch.dict(os.environ, env, clear=True):
+                config = load_stored_config()
+        self.assertEqual(config.proxy, "http://127.0.0.1:3030")
 
 
 if __name__ == "__main__":

@@ -64,7 +64,7 @@ PAGE = r"""<!DOCTYPE html>
       <div>
         <label for="proxy">HTTP 代理</label>
         <input id="proxy" type="text" placeholder="http://127.0.0.1:3030，留空则不使用">
-        <div class="hint">留空且开启下方开关时，读取 HTTP_PROXY 等环境变量。</div>
+        <div class="hint">此处填写的值优先于 UNIFY_PROXY 环境变量；留空时才回退到环境变量，或由下方开关读取 HTTP_PROXY 等。</div>
       </div>
       <div>
         <label for="base_url">上游 base_url</label>

@@ -169,10 +169,12 @@ configs
 
 ### 通过 HTTP 代理访问上游
 
-网关访问上游时支持 HTTP 代理，两种配置方式：
+网关访问上游时支持 HTTP 代理，两种方式都可以在 Web 管理界面或配置里使用：
 
-1. **显式指定**（推荐）：设置 `proxy`，例如本机代理 `http://127.0.0.1:10808`。
-2. **读取环境变量**：设置 `trust_env_proxy: true`，网关会读取 `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` / `NO_PROXY`。显式 `proxy` 优先于环境变量。
+1. **显式指定**：设置 `proxy`（界面上的「HTTP 代理」），例如本机代理 `http://127.0.0.1:10808`；也可以用环境变量 `UNIFY_PROXY` 指定。
+2. **读取环境变量**：设置 `trust_env_proxy: true`（界面上勾选「从环境变量读取代理」），网关会读取 `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` / `NO_PROXY`。
+
+优先级：**界面/配置里显式填写的 `proxy` > `UNIFY_PROXY` 环境变量 > `trust_env_proxy` 开启时读取的 `HTTP_PROXY` 等系统代理**。也就是说，界面里填了代理就以界面为准；留空时才回退到环境变量。
 
 代理只作用于网关发往上游的请求，不影响客户端访问网关本身。
 
