@@ -63,6 +63,10 @@ PAGE = r"""<!DOCTYPE html>
   .model-id { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-weight:600; }
   .model-num { font-variant-numeric:tabular-nums; }
   .badge { display:inline-block; padding:2px 9px; border-radius:999px; background:rgba(37,99,235,.12); color:#2563eb; font-size:12px; }
+  .sortable { cursor:pointer; user-select:none; }
+  .sortable::after { content:" ⇅"; color:var(--mut); font-weight:400; }
+  .sortable.sort-asc::after { content:" ↑"; color:#2563eb; }
+  .sortable.sort-desc::after { content:" ↓"; color:#2563eb; }
 </style>
 </head>
 <body>
@@ -104,7 +108,13 @@ PAGE = r"""<!DOCTYPE html>
       </div>
       <div id="models" class="hint" style="margin-top:10px">尚未查询</div>
       <table id="models-table" class="model-table" hidden>
-        <thead><tr><th>模型 ID</th><th style="width:130px">最大上下文</th><th style="width:150px">Owner</th><th id="models-price-th" style="width:200px" hidden>价格 / 费率</th></tr></thead>
+        <thead><tr>
+          <th style="width:180px">模型 ID</th>
+          <th class="sortable" data-sort="name" onclick="sortModels('name')">名称</th>
+          <th style="width:110px">最大上下文</th>
+          <th style="width:120px">Owner</th>
+          <th id="models-price-th" class="sortable" data-sort="price" style="width:160px" hidden onclick="sortModels('price')">价格 / 费率</th>
+        </tr></thead>
         <tbody id="models-body"></tbody>
       </table>
     </div>
@@ -483,10 +493,70 @@ function formatPricing(value) {
   }
   return '-';
 }
-function renderModels(d) {
+let modelsData = [];
+let modelSort = { key: null, dir: 1 };
+function modelPriceValue(m) {
+  const p = (m.metadata || {}).pricing;
+  if (!p) return null;
+  const values = Object.values(p);
+  if (!values.length) return null;
+  const n = parseFloat(String(values[0]).replace(/[^0-9.eE+-]/g, ''));
+  return Number.isFinite(n) ? n : null;
+}
+function sortModels(key) {
+  if (modelSort.key === key) modelSort.dir = -modelSort.dir;
+  else modelSort = { key, dir: 1 };
+  document.querySelectorAll('#models-table th.sortable').forEach(th => {
+    th.classList.toggle('sort-asc', th.dataset.sort === modelSort.key && modelSort.dir === 1);
+    th.classList.toggle('sort-desc', th.dataset.sort === modelSort.key && modelSort.dir === -1);
+  });
+  renderModelRows();
+}
+function renderModelRows() {
   const body = $('models-body');
   body.innerHTML = '';
+  const withPrice = $('models-price-th').hidden === false;
+  const list = modelsData.slice();
+  if (modelSort.key) {
+    const { key, dir } = modelSort;
+    list.sort((a, b) => {
+      if (key === 'name') {
+        const av = (a.metadata || {}).name || a.id || '';
+        const bv = (b.metadata || {}).name || b.id || '';
+        return av.localeCompare(bv, undefined, { numeric: true, sensitivity: 'base' }) * dir;
+      }
+      const av = modelPriceValue(a);
+      const bv = modelPriceValue(b);
+      if (av == null && bv == null) return 0;
+      if (av == null) return 1;   // 无费率的排最后
+      if (bv == null) return -1;
+      return (av - bv) * dir;
+    });
+  }
+  list.forEach(m => {
+    const tr = document.createElement('tr');
+    const idCell = document.createElement('td');
+    const id = document.createElement('span'); id.className = 'model-id'; id.textContent = m.id || '-';
+    idCell.appendChild(id);
+    const nameCell = document.createElement('td');
+    nameCell.textContent = (m.metadata || {}).name || m.id || '-';
+    const ctx = document.createElement('td'); ctx.className = 'model-num';
+    ctx.textContent = m.max_model_len != null ? Number(m.max_model_len).toLocaleString() : '-';
+    const ownerCell = document.createElement('td');
+    const badge = document.createElement('span'); badge.className = 'badge'; badge.textContent = m.owned_by || '-';
+    ownerCell.appendChild(badge);
+    tr.append(idCell, nameCell, ctx, ownerCell);
+    if (withPrice) {
+      const price = document.createElement('td'); price.className = 'model-num';
+      price.textContent = formatPricing((m.metadata || {}).pricing);
+      tr.appendChild(price);
+    }
+    body.appendChild(tr);
+  });
+}
+function renderModels(d) {
   const models = d && Array.isArray(d.data) ? d.data : [];
+  modelsData = models;
   if (!models.length) {
     $('models-table').hidden = true;
     $('models').hidden = false;
@@ -497,26 +567,8 @@ function renderModels(d) {
   $('models-table').hidden = false;
   $('models').hidden = true;
   $('models-count').textContent = models.length + ' 个模型';
-  const withPrice = models.some(m => (m.metadata || {}).pricing);
-  $('models-price-th').hidden = !withPrice;
-  models.forEach(m => {
-    const tr = document.createElement('tr');
-    const idCell = document.createElement('td');
-    const id = document.createElement('span'); id.className = 'model-id'; id.textContent = m.id || '-';
-    idCell.appendChild(id);
-    const ctx = document.createElement('td'); ctx.className = 'model-num';
-    ctx.textContent = m.max_model_len != null ? Number(m.max_model_len).toLocaleString() : '-';
-    const ownerCell = document.createElement('td');
-    const badge = document.createElement('span'); badge.className = 'badge'; badge.textContent = m.owned_by || '-';
-    ownerCell.appendChild(badge);
-    tr.append(idCell, ctx, ownerCell);
-    if (withPrice) {
-      const price = document.createElement('td'); price.className = 'model-num';
-      price.textContent = formatPricing((m.metadata || {}).pricing);
-      tr.appendChild(price);
-    }
-    body.appendChild(tr);
-  });
+  $('models-price-th').hidden = !models.some(m => (m.metadata || {}).pricing);
+  renderModelRows();
 }
 async function loadModels() {
   try {

@@ -67,6 +67,9 @@ class TestAdmin(unittest.IsolatedAsyncioTestCase):
         self.assertIn('id="models-table"', text)
         self.assertIn("renderModels(", text)
         self.assertIn('id="models-price-th"', text)
+        self.assertIn('data-sort="name"', text)
+        self.assertIn('data-sort="price"', text)
+        self.assertIn("sortModels(", text)
 
     async def _add_second(self, headers=None, extras=None) -> int:
         payload = {
