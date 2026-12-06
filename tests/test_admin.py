@@ -236,15 +236,30 @@ class TestAdmin(unittest.IsolatedAsyncioTestCase):
         active = next(row["config"] for row in self.store.all() if row["config"].get("active"))
         self.assertEqual(active["headers"]["Authorization"], "Bearer second")
 
-        resp = await self.client.delete(f"/api/providers/{new_id}")
-        self.assertEqual(resp.status, 400)  # 当前激活的不能删除
-
+        # 激活行也能删除：自动接管到剩下的那条并更新激活指针。
         old_id = next(item["id"] for item in data["saved"] if item["id"] != new_id)
-        resp = await self.client.delete(f"/api/providers/{old_id}")
-        self.assertTrue((await resp.json())["ok"])
-        self.assertEqual(len(self.store.all()), 1)
         resp = await self.client.delete(f"/api/providers/{new_id}")
+        data = await resp.json()
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["takeover_id"], old_id)
+        rows = self.store.all()
+        self.assertEqual(len(rows), 1)
+        self.assertTrue(rows[0]["config"]["active"])
+        self.assertEqual((await (await self.client.get("/api/config")).json())["active_id"], old_id)
+
+        resp = await self.client.delete(f"/api/providers/{old_id}")
         self.assertEqual(resp.status, 400)  # 至少保留一条
+
+    async def test_delete_non_active_keeps_active(self) -> None:
+        second_id = await self._add_second()
+        active_id = (await (await self.client.get("/api/config")).json())["active_id"]
+        before = await (await self.client.get("/health")).json()
+        data = await (await self.client.delete(f"/api/providers/{second_id}")).json()
+        self.assertTrue(data["ok"])
+        self.assertIsNone(data["takeover_id"])
+        self.assertEqual(len(self.store.all()), 1)
+        self.assertEqual((await (await self.client.get("/api/config")).json())["active_id"], active_id)
+        self.assertEqual((await (await self.client.get("/health")).json())["mimic"], before["mimic"])
 
     async def test_workbuddy_auth_requires_workbuddy_provider(self) -> None:
         resp = await self.client.get("/api/workbuddy/accounts")

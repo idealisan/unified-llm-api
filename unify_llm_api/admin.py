@@ -361,9 +361,9 @@ function renderSaved(saved) {
     if (!s.active) {
       const act = document.createElement('button'); act.className='btn'; act.textContent='激活';
       act.onclick = () => activateProvider(s.id); row.appendChild(act);
-      const del = document.createElement('button'); del.className='btn'; del.textContent='删除';
-      del.onclick = () => deleteProvider(s.id); row.appendChild(del);
     }
+    const del = document.createElement('button'); del.className='btn'; del.textContent='删除';
+    del.onclick = () => deleteProvider(s.id, s.active); row.appendChild(del);
     el.appendChild(row);
   });
 }
@@ -373,12 +373,13 @@ async function activateProvider(id) {
   if (d.ok) { msg('已切换配置', 'ok'); await load(); await loadModels(); }
   else msg('切换失败: ' + (d.error && d.error.message || ''), 'err');
 }
-async function deleteProvider(id) {
-  if (!confirm('确认删除这条配置？')) return;
+async function deleteProvider(id, isActive) {
+  const tip = isActive ? '删除当前激活的配置？会自动切换到剩下的一条。' : '确认删除这条配置？';
+  if (!confirm(tip)) return;
   const r = await fetch('/api/providers/' + id, {method:'DELETE'});
   const d = await r.json();
   if (d.ok) {
-    msg('已删除', 'ok');
+    msg(d.takeover_id ? ('已删除，已自动切换到 #' + d.takeover_id) : '已删除', 'ok');
     if (editId === id) { formMode = 'add'; editId = null; showTab('list'); }
     await load();
   } else msg('删除失败: ' + (d.error && d.error.message || ''), 'err');
@@ -669,10 +670,21 @@ def register_admin(app: web.Application, gateway) -> None:
             raise GatewayError(400, "配置 id 无效", "invalid_id") from exc
         rows = gateway.store.all()
         require(any(item["id"] == row_id for item in rows), "配置行不存在", 404, "config_not_found")
-        require(row_id != gateway.active_id, "不能删除当前激活的配置")
         require(len(rows) > 1, "至少保留一条配置")
+        was_active = row_id == gateway.active_id
         gateway.store.delete(row_id)
-        return _json({"ok": True, "saved": _saved_list(gateway)})
+        takeover_id = None
+        if was_active:
+            # 删掉激活行后自动接管到剩下的一条，并热重载新配置。
+            takeover = next((item for item in gateway.store.all()), None)
+            require(takeover is not None, "至少保留一条配置", 500, "invalid_state")
+            takeover_id = takeover["id"]
+            gateway.store.set_active(takeover_id)
+            config = config_from_data(takeover["config"], apply_env=False)
+            gateway.active_id = takeover_id
+            await gateway.reload(config)
+        return _json({"ok": True, "saved": _saved_list(gateway),
+                      "active_id": gateway.active_id, "takeover_id": takeover_id})
 
     def workbuddy_auth():
         require(gateway.auth is not None,

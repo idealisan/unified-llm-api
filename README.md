@@ -188,7 +188,7 @@ python -m unify_llm_api --host 0.0.0.0 --port 8000 --db providers_configuration.
 
 ## Web 管理界面
 
-打开 `http://127.0.0.1:8000/ui/`，默认进入「配置列表」tab，可以看到数据库里所有已保存的配置。列表上方有「+ 新增配置」，每一行都有「编辑」按钮（未激活的行另有「激活」「删除」）。点新增或编辑会切到「新增 / 编辑配置」tab，两者复用同一套表单，仅标题与保存按钮不同。
+打开 `http://127.0.0.1:8000/ui/`，默认进入「配置列表」tab，可以看到数据库里所有已保存的配置。列表上方有「+ 新增配置」，每一行都有「编辑」「删除」按钮（未激活的行另有「激活」）。点新增或编辑会切到「新增 / 编辑配置」tab，两者复用同一套表单，仅标题与保存按钮不同。删除当前激活的配置时会自动切换到剩下的一条；最后一条不可删除。
 
 - 「测试上游连接」「查看当前模型」都放在列表 tab，针对当前激活的配置。
 - 表单可编辑模仿的服务、提供商预设、上游地址、接口路径、最大上下文 Token、自定义请求头、HTTP 代理等。切换「模仿的服务」会自动填入对应默认端口。
@@ -207,7 +207,7 @@ python -m unify_llm_api --host 0.0.0.0 --port 8000 --db providers_configuration.
 | `GET /api/providers/{id}` | 读取指定配置行（脱敏），用于编辑表单回填 |
 | `POST /api/providers/{id}` | 更新指定配置行；仅编辑激活行时热重载 |
 | `POST /api/providers/{id}/activate` | 激活指定配置并热重载 |
-| `DELETE /api/providers/{id}` | 删除指定配置（不能删当前激活或最后一条） |
+| `DELETE /api/providers/{id}` | 删除指定配置（删激活行会自动切换到另一条；至少保留一条） |
 | `GET /api/workbuddy/accounts` | 列出已授权账号（仅 workbuddy 配置） |
 | `POST /api/workbuddy/login` | 发起授权，body 可含 `region: cn/intl` |
 | `GET /api/workbuddy/login/{id}` | 轮询授权状态 |
