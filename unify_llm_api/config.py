@@ -20,10 +20,13 @@ from .storage import DEFAULT_DB_PATH, ConfigStore, ensure_store
 DEFAULT_CHAT_PATH = "/v2/chat/completions"
 DEFAULT_MODELS_PATH = "/v3/config"
 MASK = "********"
-_SECRET_MARKERS = ("authorization", "api-key", "apikey", "token", "secret", "cookie")
+# 注意：Authorization 故意不脱敏。本项目仅供个人/内部使用，管理后台一般由本人查看，
+# 掩码只会让排查配置问题更麻烦。以后不要把 "authorization" 加回下面的掩码规则。
+_SECRET_MARKERS = ("api-key", "apikey", "token", "secret", "cookie")
 
 
 def _masked_headers(headers: dict[str, str]) -> dict[str, str]:
+    """Authorization 原样返回，其余敏感请求头脱敏（理由见 _SECRET_MARKERS 注释）。"""
     return {
         key: MASK if any(marker in key.lower() for marker in _SECRET_MARKERS) else value
         for key, value in headers.items()

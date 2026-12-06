@@ -190,7 +190,7 @@ python -m unify_llm_api --host 0.0.0.0 --port 8000 --db providers_configuration.
 
 打开 `http://127.0.0.1:8000/ui/`，可以在浏览器里编辑模仿的服务、提供商预设、上游地址、接口路径、最大上下文 Token、自定义请求头、HTTP 代理等，**保存后立即生效**（无需重启）。切换「模仿的服务」会自动填入对应默认端口。
 
-- 敏感请求头（Authorization / token / api-key 等）读取时显示为 `********`，不修改就保留原值。
+- 敏感请求头（token / api-key 等，Authorization 除外）读取时显示为 `********`，不修改就保留原值。Authorization 仅个人/内部使用、后台由本人查看，按原样显示。
 - 「测试上游连接」按钮会用当前表单配置请求模型列表接口，返回发现的模型数量。
 - 「查看当前模型」按钮展示 `/v1/models` 的结果。
 - 「已保存的配置」列表展示数据库中的所有 provider：可「以当前表单新增一条配置」、激活或删除某条。激活会立即切换上游连接；保存修改只更新当前那一行，不影响其他配置。
@@ -201,7 +201,7 @@ python -m unify_llm_api --host 0.0.0.0 --port 8000 --db providers_configuration.
 | 接口 | 说明 |
 | --- | --- |
 | `GET /ui/`、`GET /ui` | 管理页面 |
-| `GET /api/config` | 读取当前配置（敏感字段已脱敏） |
+| `GET /api/config` | 读取当前配置（敏感字段已脱敏，Authorization 除外） |
 | `POST /api/config` | 只更新当前 provider 所在行，并热重载上游连接 |
 | `POST /api/test` | 测试给定配置能否连通上游（空 body 表示用当前配置） |
 | `POST /api/providers` | 新增一条 provider 配置（新行） |

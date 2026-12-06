@@ -33,7 +33,7 @@ class TestAdmin(unittest.IsolatedAsyncioTestCase):
         self.config_path = Path(self.tmp.name) / "config.json"
         self.config_path.write_text(json.dumps({
             "base_url": str(self.upstream.make_url("")),
-            "headers": {"Authorization": "Bearer original"},
+            "headers": {"Authorization": "Bearer original", "X-Api-Key": "key-secret"},
         }), encoding="utf-8")
         config = load_config(str(self.config_path))
         self.db_path = Path(self.tmp.name) / "providers.db"
@@ -54,11 +54,14 @@ class TestAdmin(unittest.IsolatedAsyncioTestCase):
         self.assertIn("text/html", resp.headers["Content-Type"])
         self.assertIn("自定义请求头", await resp.text())
         self.assertIn("最大上下文 Token", await resp.text())
+        self.assertIn('class="switch"', await resp.text())
+        self.assertIn('id="trust_env_proxy"', await resp.text())
 
-    async def test_get_config_masks_secret(self) -> None:
+    async def test_get_config_shows_authorization_masks_other_secrets(self) -> None:
         resp = await self.client.get("/api/config")
         data = await resp.json()
-        self.assertEqual(data["headers"]["Authorization"], MASK)
+        self.assertEqual(data["headers"]["Authorization"], "Bearer original")
+        self.assertEqual(data["headers"]["X-Api-Key"], MASK)
         self.assertIn("tencent_cnb", data["providers"])
         self.assertEqual(data["mimic"], "vllm")
         self.assertEqual(data["mimics"]["ollama"]["default_port"], 11434)
@@ -100,11 +103,11 @@ class TestAdmin(unittest.IsolatedAsyncioTestCase):
     async def test_masked_value_keeps_original(self) -> None:
         resp = await self.client.post("/api/config", json={
             "base_url": str(self.upstream.make_url("")),
-            "headers": {"Authorization": MASK},
+            "headers": {"Authorization": "Bearer original", "X-Api-Key": MASK},
             "models_path": "/v3/config",
         })
         self.assertTrue((await resp.json())["ok"])
-        self.assertEqual(self.store.all()[0]["config"]["headers"]["Authorization"], "Bearer original")
+        self.assertEqual(self.store.all()[0]["config"]["headers"]["X-Api-Key"], "key-secret")
 
     async def test_provider_list_add_activate_delete(self) -> None:
         resp = await self.client.post("/api/providers", json={

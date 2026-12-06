@@ -31,6 +31,13 @@ PAGE = r"""<!DOCTYPE html>
   label { display:block; font-weight:600; margin-bottom:5px; }
   input[type=text], input[type=number], select { width:100%; padding:8px 10px; border:1px solid var(--line); border-radius:6px; background:transparent; color:var(--fg); }
   .hint { color:var(--mut); font-size:12px; margin-top:4px; }
+  .switch { display:flex; align-items:center; gap:8px; margin:8px 0 0; font-weight:600; cursor:pointer; }
+  .switch input { position:absolute; opacity:0; width:0; height:0; }
+  .switch .track { flex:none; width:38px; height:22px; border-radius:22px; background:var(--line); position:relative; transition:background .2s; }
+  .switch .track::after { content:""; position:absolute; top:3px; left:3px; width:16px; height:16px; border-radius:50%; background:var(--card); transition:transform .2s; }
+  .switch input:checked + .track { background:#2563eb; }
+  .switch input:checked + .track::after { transform:translateX(16px); }
+  .switch input:focus-visible + .track { outline:2px solid #2563eb; outline-offset:2px; }
   table { width:100%; border-collapse:collapse; }
   th,td { text-align:left; padding:5px 4px; }
   th { color:var(--mut); font-size:12px; }
@@ -64,7 +71,12 @@ PAGE = r"""<!DOCTYPE html>
       <div>
         <label for="proxy">HTTP 代理</label>
         <input id="proxy" type="text" placeholder="http://127.0.0.1:3030，留空则不使用">
-        <div class="hint">此处填写的值优先于 UNIFY_PROXY 环境变量；留空时才回退到环境变量，或由下方开关读取 HTTP_PROXY 等。</div>
+        <div class="hint">此处填写的值优先于 UNIFY_PROXY 环境变量；留空时才回退到环境变量。</div>
+        <label class="switch" for="trust_env_proxy">
+          <input id="trust_env_proxy" type="checkbox">
+          <span class="track" aria-hidden="true"></span>
+          <span>从环境变量读取代理（HTTP_PROXY / HTTPS_PROXY / NO_PROXY）</span>
+        </label>
       </div>
       <div>
         <label for="base_url">上游 base_url</label>
@@ -96,9 +108,6 @@ PAGE = r"""<!DOCTYPE html>
         <label for="port">监听端口</label>
         <input id="port" type="number" min="1" max="65535">
       </div>
-    </div>
-    <div style="margin-top:12px">
-      <label><input id="trust_env_proxy" type="checkbox"> 从环境变量读取代理（HTTP_PROXY / HTTPS_PROXY / NO_PROXY）</label>
     </div>
   </div>
 
@@ -136,7 +145,7 @@ PAGE = r"""<!DOCTYPE html>
       <tbody id="headers-body"></tbody>
     </table>
     <button class="btn" onclick="addHeaderRow()">+ 添加一行</button>
-    <div class="hint">保存后敏感字段显示为 ********；不修改就会保留原值。</div>
+    <div class="hint">保存后除 Authorization 外的敏感字段显示为 ********；不修改就会保留原值。</div>
   </div>
 
   <div class="card">
