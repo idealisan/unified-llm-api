@@ -56,6 +56,116 @@ class TestAdmin(unittest.IsolatedAsyncioTestCase):
         self.assertIn("最大上下文 Token", await resp.text())
         self.assertIn('class="switch"', await resp.text())
         self.assertIn('id="trust_env_proxy"', await resp.text())
+        text = await resp.text()
+        self.assertIn('<div id="panel-list" class="tab-panel">', text)
+        self.assertIn('<div id="panel-form" class="tab-panel" hidden>', text)
+        self.assertIn("beginAdd()", text)
+        self.assertIn("beginEdit(s.id)", text)
+
+    async def _add_second(self, headers=None, extras=None) -> int:
+        payload = {
+            "base_url": str(self.upstream.make_url("")),
+            "models_path": "/v3/config",
+            "headers": headers or {"Authorization": "Bearer second", "X-Api-Key": "second-secret"},
+        }
+        if extras:
+            payload.update(extras)
+        data = await (await self.client.post("/api/providers", json=payload)).json()
+        return next(item["id"] for item in data["saved"] if not item["active"])
+
+    async def test_get_provider_by_id(self) -> None:
+        second_id = await self._add_second()
+        data = await (await self.client.get(f"/api/providers/{second_id}")).json()
+        self.assertEqual(data["id"], second_id)
+        self.assertFalse(data["active"])
+        self.assertEqual(data["headers"]["Authorization"], "Bearer second")
+        self.assertEqual(data["headers"]["X-Api-Key"], MASK)
+
+    async def test_provider_by_id_invalid_and_missing(self) -> None:
+        resp = await self.client.get("/api/providers/abc")
+        self.assertEqual(resp.status, 400)
+        self.assertEqual((await resp.json())["error"]["code"], "invalid_id")
+        resp = await self.client.get("/api/providers/9999")
+        self.assertEqual(resp.status, 404)
+        self.assertEqual((await resp.json())["error"]["code"], "config_not_found")
+        resp = await self.client.post("/api/providers/9999", json={})
+        self.assertEqual(resp.status, 404)
+
+    async def test_edit_inactive_keeps_active_and_no_reload(self) -> None:
+        second_id = await self._add_second()
+        before = await (await self.client.get("/health")).json()
+        active_id = (await (await self.client.get("/api/config")).json())["active_id"]
+        resp = await self.client.post(f"/api/providers/{second_id}", json={
+            "base_url": str(self.upstream.make_url("")),
+            "models_path": "/v3/config",
+            "mimic": "ollama",
+            "port": 11434,
+            "headers": {"Authorization": "Bearer edited"},
+        })
+        data = await resp.json()
+        self.assertTrue(data["ok"])
+        self.assertFalse(data["active"])
+        rows = {row["id"]: row["config"] for row in self.store.all()}
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[second_id]["headers"]["Authorization"], "Bearer edited")
+        self.assertEqual(rows[second_id]["mimic"], "ollama")
+        self.assertFalse(rows[second_id]["active"])
+        self.assertEqual(rows[active_id]["headers"]["Authorization"], "Bearer original")
+        self.assertEqual((await (await self.client.get("/api/config")).json())["active_id"], active_id)
+        self.assertEqual((await (await self.client.get("/health")).json())["mimic"], before["mimic"])
+
+    async def test_edit_restores_mask_from_own_row(self) -> None:
+        second_id = await self._add_second()
+        active_id = (await (await self.client.get("/api/config")).json())["active_id"]
+        resp = await self.client.post(f"/api/providers/{second_id}", json={
+            "base_url": str(self.upstream.make_url("")),
+            "models_path": "/v3/config",
+            "headers": {"Authorization": "Bearer edited", "X-Api-Key": MASK},
+        })
+        self.assertTrue((await resp.json())["ok"])
+        rows = {row["id"]: row["config"] for row in self.store.all()}
+        self.assertEqual(rows[second_id]["headers"]["X-Api-Key"], "second-secret")
+        self.assertEqual(rows[active_id]["headers"]["X-Api-Key"], "key-secret")
+
+    async def test_edit_active_row_reloads(self) -> None:
+        active_id = (await (await self.client.get("/api/config")).json())["active_id"]
+        resp = await self.client.post(f"/api/providers/{active_id}", json={
+            "base_url": str(self.upstream.make_url("")),
+            "models_path": "/v3/config",
+            "mimic": "ollama",
+            "port": 11434,
+            "headers": {"Authorization": "Bearer original"},
+        })
+        data = await resp.json()
+        self.assertTrue(data["ok"])
+        self.assertTrue(data["active"])
+        self.assertTrue(data["restart_required"])  # 端口随 mimic 改为 11434
+        self.assertEqual((await (await self.client.get("/health")).json())["mimic"], "ollama")
+        self.assertEqual((await (await self.client.get("/api/config")).json())["active_id"], active_id)
+
+    async def test_edit_preserves_extras(self) -> None:
+        second_id = await self._add_second(extras={"workbuddy": {"accounts": [{"id": "wb_keep"}]}})
+        resp = await self.client.post(f"/api/providers/{second_id}", json={
+            "base_url": str(self.upstream.make_url("")),
+            "models_path": "/v3/config",
+            "headers": {"Authorization": "Bearer edited"},
+        })
+        self.assertTrue((await resp.json())["ok"])
+        row = next(item for item in self.store.all() if item["id"] == second_id)
+        self.assertEqual(row["config"]["workbuddy"]["accounts"][0]["id"], "wb_keep")
+
+    async def test_post_config_preserves_extras(self) -> None:
+        active_id = (await (await self.client.get("/api/config")).json())["active_id"]
+        row = dict(self.store.all()[0]["config"])
+        row["workbuddy"] = {"accounts": [{"id": "wb_keep"}]}
+        self.store.upsert(row, active_id)
+        resp = await self.client.post("/api/config", json={
+            "base_url": str(self.upstream.make_url("")),
+            "models_path": "/v3/config",
+            "headers": {"Authorization": "Bearer refreshed"},
+        })
+        self.assertTrue((await resp.json())["ok"])
+        self.assertEqual(self.store.all()[0]["config"]["workbuddy"]["accounts"][0]["id"], "wb_keep")
 
     async def test_get_config_shows_authorization_masks_other_secrets(self) -> None:
         resp = await self.client.get("/api/config")

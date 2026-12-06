@@ -49,86 +49,136 @@ PAGE = r"""<!DOCTYPE html>
   #msg.ok { color:var(--ok); } #msg.err { color:var(--err); }
   pre { background:var(--bg); border:1px solid var(--line); border-radius:6px; padding:12px; overflow:auto; max-height:260px; white-space:pre-wrap; word-break:break-all; }
   .del { color:var(--err); cursor:pointer; border:0; background:none; font-size:18px; line-height:1; }
+  .tab-bar { display:flex; gap:6px; border-bottom:1px solid var(--line); margin-bottom:16px; }
+  .tab { padding:8px 14px; border:0; border-bottom:2px solid transparent; background:none; color:var(--mut); font-weight:600; cursor:pointer; }
+  .tab.active { color:var(--fg); border-bottom-color:#2563eb; }
+  .tab-panel[hidden] { display:none; }
 </style>
 </head>
 <body>
 <div class="wrap">
   <h1>unify-llm-api 管理</h1>
-  <div class="sub">在这里填写上游地址、请求头和代理，保存后立即生效。仅监听本机，请勿暴露到公网。</div>
+  <div class="sub">在这里管理上游配置。仅监听本机，请勿暴露到公网。</div>
 
-  <div class="card">
-    <div class="grid">
-      <div>
-        <label for="provider">提供商预设</label>
-        <select id="provider"></select>
-        <div class="hint">选择预设会自动带出默认地址与路径，仍可手动修改。留空为通用模式。</div>
+  <div class="tab-bar">
+    <button class="tab active" id="tab-list-btn" onclick="showTab('list')">配置列表</button>
+    <button class="tab" id="tab-form-btn" onclick="showTab('form')">新增 / 编辑配置</button>
+  </div>
+
+  <div id="panel-list" class="tab-panel">
+    <div class="card">
+      <div class="actions">
+        <button class="btn primary" onclick="beginAdd()">+ 新增配置</button>
       </div>
-      <div>
-        <label for="mimic">模仿的服务</label>
-        <select id="mimic" onchange="onMimicChange(true)"></select>
-        <div class="hint" id="mimic-hint">决定默认端口与模型卡 owner；Ollama / LM Studio 原生端点始终可用。</div>
+      <div class="hint" style="margin-top:10px">每条配置独立存为数据库里的一行 JSON；点每行的「编辑」可在表单中修改任意一条。</div>
+    </div>
+
+    <div class="card">
+      <label>已保存的配置（SQLite 列表）</label>
+      <div id="saved-list" class="hint">载入中…</div>
+    </div>
+
+    <div class="card">
+      <div class="actions">
+        <button class="btn" onclick="testConn()">测试上游连接</button>
+        <button class="btn" onclick="loadModels()">查看当前模型</button>
+        <span id="msg"></span>
       </div>
-      <div>
-        <label for="proxy">HTTP 代理</label>
-        <input id="proxy" type="text" placeholder="http://127.0.0.1:3030，留空则不使用">
-        <div class="hint">此处填写的值优先于 UNIFY_PROXY 环境变量；留空时才回退到环境变量。</div>
-        <label class="switch" for="trust_env_proxy">
-          <input id="trust_env_proxy" type="checkbox">
-          <span class="track" aria-hidden="true"></span>
-          <span>从环境变量读取代理（HTTP_PROXY / HTTPS_PROXY / NO_PROXY）</span>
-        </label>
-      </div>
-      <div>
-        <label for="base_url">上游 base_url</label>
-        <input id="base_url" type="text" placeholder="https://api.example.com">
-      </div>
-      <div>
-        <label for="timeout">超时（秒）</label>
-        <input id="timeout" type="number" min="1" step="1">
-      </div>
-      <div>
-        <label for="max_context_tokens">最大上下文 Token</label>
-        <input id="max_context_tokens" type="number" min="1" step="1" placeholder="留空不限制">
-        <div class="hint">限制后模型卡的 max_model_len / max_input_tokens 不超过该值，可缩小窗口、节省费用。</div>
-      </div>
-      <div>
-        <label for="chat_path">对话接口路径</label>
-        <input id="chat_path" type="text">
-      </div>
-      <div>
-        <label for="models_path">模型列表接口路径</label>
-        <input id="models_path" type="text">
-      </div>
-      <div>
-        <label for="host">监听地址</label>
-        <input id="host" type="text">
-        <div class="hint">修改 host/port 需重启网关。</div>
-      </div>
-      <div>
-        <label for="port">监听端口</label>
-        <input id="port" type="number" min="1" max="65535">
-      </div>
+      <div class="hint">以上两项针对当前激活的配置。</div>
+    </div>
+
+    <div class="card">
+      <label>当前模型列表（来自 /v1/models）</label>
+      <pre id="models">尚未查询</pre>
     </div>
   </div>
 
-  <div class="card">
-    <label>已保存的配置（SQLite 列表）</label>
-    <div id="saved-list" class="hint">载入中…</div>
-    <div class="actions" style="margin-top:10px">
-      <button class="btn" onclick="addProvider()">+ 以当前表单新增一条配置</button>
+  <div id="panel-form" class="tab-panel" hidden>
+    <div class="card">
+      <h2 id="form-title" style="margin:0 0 14px;font-size:18px">新增配置</h2>
+      <div class="grid">
+        <div>
+          <label for="provider">提供商预设</label>
+          <select id="provider"></select>
+          <div class="hint">选择预设会自动带出默认地址与路径，仍可手动修改。留空为通用模式。</div>
+        </div>
+        <div>
+          <label for="mimic">模仿的服务</label>
+          <select id="mimic" onchange="onMimicChange(true)"></select>
+          <div class="hint" id="mimic-hint">决定默认端口与模型卡 owner；Ollama / LM Studio 原生端点始终可用。</div>
+        </div>
+        <div>
+          <label for="proxy">HTTP 代理</label>
+          <input id="proxy" type="text" placeholder="http://127.0.0.1:3030，留空则不使用">
+          <div class="hint">此处填写的值优先于 UNIFY_PROXY 环境变量；留空时才回退到环境变量。</div>
+          <label class="switch" for="trust_env_proxy">
+            <input id="trust_env_proxy" type="checkbox">
+            <span class="track" aria-hidden="true"></span>
+            <span>从环境变量读取代理（HTTP_PROXY / HTTPS_PROXY / NO_PROXY）</span>
+          </label>
+        </div>
+        <div>
+          <label for="base_url">上游 base_url</label>
+          <input id="base_url" type="text" placeholder="https://api.example.com">
+        </div>
+        <div>
+          <label for="timeout">超时（秒）</label>
+          <input id="timeout" type="number" min="1" step="1">
+        </div>
+        <div>
+          <label for="max_context_tokens">最大上下文 Token</label>
+          <input id="max_context_tokens" type="number" min="1" step="1" placeholder="留空不限制">
+          <div class="hint">限制后模型卡的 max_model_len / max_input_tokens 不超过该值，可缩小窗口、节省费用。</div>
+        </div>
+        <div>
+          <label for="chat_path">对话接口路径</label>
+          <input id="chat_path" type="text">
+        </div>
+        <div>
+          <label for="models_path">模型列表接口路径</label>
+          <input id="models_path" type="text">
+        </div>
+        <div>
+          <label for="host">监听地址</label>
+          <input id="host" type="text">
+          <div class="hint">修改 host/port 需重启网关。</div>
+        </div>
+        <div>
+          <label for="port">监听端口</label>
+          <input id="port" type="number" min="1" max="65535">
+        </div>
+      </div>
     </div>
-    <div class="hint">每条配置独立存为数据库里的一行 JSON；保存修改只更新当前行。</div>
-  </div>
 
-  <div class="card" id="wb-card" hidden>
-    <label>WorkBuddy 官方账号授权</label>
-    <div id="wb-accounts" class="hint">载入中…</div>
-    <div class="actions" style="margin-top:10px">
-      <button class="btn" onclick="wbStart('cn')">授权国区账号 (cn)</button>
-      <button class="btn" onclick="wbStart('intl')">授权国际账号 (gl)</button>
-      <button class="btn" onclick="wbRefreshAccounts()">刷新账号列表</button>
+    <div class="card">
+      <label>自定义请求头（鉴权、IDE 头等）</label>
+      <table>
+        <thead><tr><th style="width:32%">名称</th><th>值</th><th style="width:36px"></th></tr></thead>
+        <tbody id="headers-body"></tbody>
+      </table>
+      <button class="btn" onclick="addHeaderRow()">+ 添加一行</button>
+      <div class="hint">保存后除 Authorization 外的敏感字段显示为 ********；不修改就会保留原值。</div>
     </div>
-    <div class="hint">令牌与账号资料保存在当前配置行的 SQLite JSON 中，不写任何文件。对话请求会自动使用已授权账号。</div>
+
+    <div class="card" id="wb-card" hidden>
+      <label>WorkBuddy 官方账号授权</label>
+      <div id="wb-accounts" class="hint">载入中…</div>
+      <div class="actions" style="margin-top:10px">
+        <button class="btn" onclick="wbStart('cn')">授权国区账号 (cn)</button>
+        <button class="btn" onclick="wbStart('intl')">授权国际账号 (gl)</button>
+        <button class="btn" onclick="wbRefreshAccounts()">刷新账号列表</button>
+      </div>
+      <div class="hint">令牌与账号资料保存在当前配置行的 SQLite JSON 中，不写任何文件。对话请求会自动使用已授权账号。</div>
+    </div>
+
+    <div class="card">
+      <div class="actions">
+        <button class="btn primary" id="save-btn" onclick="save()">保存并生效</button>
+        <button class="btn" onclick="reloadForm()">重新载入</button>
+        <button class="btn" onclick="showTab('list')">返回列表</button>
+        <span id="form-msg"></span>
+      </div>
+    </div>
   </div>
 
   <dialog id="wb-dialog">
@@ -137,31 +187,6 @@ PAGE = r"""<!DOCTYPE html>
     <p><a id="wb-link" href="#" target="_blank" rel="noopener">打开官方授权页面</a></p>
     <button class="btn" onclick="wbCancel()">取消</button>
   </dialog>
-
-  <div class="card">
-    <label>自定义请求头（鉴权、IDE 头等）</label>
-    <table>
-      <thead><tr><th style="width:32%">名称</th><th>值</th><th style="width:36px"></th></tr></thead>
-      <tbody id="headers-body"></tbody>
-    </table>
-    <button class="btn" onclick="addHeaderRow()">+ 添加一行</button>
-    <div class="hint">保存后除 Authorization 外的敏感字段显示为 ********；不修改就会保留原值。</div>
-  </div>
-
-  <div class="card">
-    <div class="actions">
-      <button class="btn primary" onclick="save()">保存并生效</button>
-      <button class="btn" onclick="testConn()">测试上游连接</button>
-      <button class="btn" onclick="load()">重新载入</button>
-      <button class="btn" onclick="loadModels()">查看当前模型</button>
-      <span id="msg"></span>
-    </div>
-  </div>
-
-  <div class="card">
-    <label>当前模型列表（来自 /v1/models）</label>
-    <pre id="models">尚未查询</pre>
-  </div>
 </div>
 
 <script>
@@ -170,6 +195,10 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 let presets = {};
 let mimics = {};
 let wbLogin = null;
+let formMode = 'add';      // add | edit
+let editId = null;
+let activeId = null;
+let activeConfig = null;
 
 function onMimicChange(updatePort) {
   const p = mimics[$('mimic').value];
@@ -179,7 +208,16 @@ function onMimicChange(updatePort) {
 }
 
 function msg(text, kind) {
-  const el = $('msg'); el.textContent = text; el.className = kind || '';
+  ['msg', 'form-msg'].forEach(id => {
+    const el = $(id);
+    if (el) { el.textContent = text; el.className = kind || ''; }
+  });
+}
+function showTab(name) {
+  $('panel-list').hidden = name !== 'list';
+  $('panel-form').hidden = name !== 'form';
+  $('tab-list-btn').classList.toggle('active', name === 'list');
+  $('tab-form-btn').classList.toggle('active', name === 'form');
 }
 function addHeaderRow(name='', value='') {
   const tr = document.createElement('tr');
@@ -257,6 +295,56 @@ function renderHeaders(headers) {
   $('headers-body').innerHTML = '';
   Object.entries(headers).forEach(([k,v]) => addHeaderRow(k, v));
 }
+function fillForm(d) {
+  $('provider').value = d.provider || '';
+  $('mimic').value = d.mimic || 'vllm';
+  onMimicChange();
+  $('base_url').value = d.base_url || '';
+  $('chat_path').value = d.chat_path || '';
+  $('models_path').value = d.models_path || '';
+  $('timeout').value = d.timeout || 120;
+  $('max_context_tokens').value = d.max_context_tokens || '';
+  $('proxy').value = d.proxy || '';
+  $('trust_env_proxy').checked = !!d.trust_env_proxy;
+  $('host').value = d.host || '127.0.0.1';
+  $('port').value = d.port || 8000;
+  renderHeaders(d.headers || {});
+  updateWbCard();
+}
+async function updateWbCard() {
+  const isWb = $('provider').value === 'workbuddy';
+  const canAuth = formMode === 'edit' && editId === activeId;
+  const visible = isWb && canAuth;
+  $('wb-card').hidden = !visible;
+  if (!visible) {
+    if (isWb) $('wb-accounts').textContent = '仅激活的 WorkBuddy 配置可在此授权，请先激活该行。';
+    return;
+  }
+  await wbRefreshAccounts();
+}
+function beginAdd() {
+  formMode = 'add'; editId = null;
+  $('form-title').textContent = '新增配置';
+  $('save-btn').textContent = '保存并生效';
+  fillForm({ mimic: 'vllm', host: '127.0.0.1', port: (mimics.vllm || {}).default_port || 8000, timeout: 120 });
+  msg('', '');
+  showTab('form');
+}
+async function beginEdit(id) {
+  try {
+    const d = await (await fetch('/api/providers/' + id)).json();
+    formMode = 'edit'; editId = id;
+    $('form-title').textContent = '编辑配置 #' + id;
+    $('save-btn').textContent = '保存修改';
+    fillForm(d);
+    msg('', '');
+    showTab('form');
+  } catch (e) { msg('载入配置失败: ' + e, 'err'); }
+}
+function reloadForm() {
+  if (formMode === 'edit' && editId != null) beginEdit(editId);
+  else beginAdd();
+}
 function renderSaved(saved) {
   const el = $('saved-list');
   el.innerHTML = '';
@@ -268,6 +356,8 @@ function renderSaved(saved) {
     name.style.flex = '1';
     name.textContent = '#' + s.id + '  ' + s.provider + (s.active ? '  （当前）' : '');
     row.appendChild(name);
+    const edit = document.createElement('button'); edit.className='btn'; edit.textContent='编辑';
+    edit.onclick = () => beginEdit(s.id); row.appendChild(edit);
     if (!s.active) {
       const act = document.createElement('button'); act.className='btn'; act.textContent='激活';
       act.onclick = () => activateProvider(s.id); row.appendChild(act);
@@ -276,12 +366,6 @@ function renderSaved(saved) {
     }
     el.appendChild(row);
   });
-}
-async function addProvider() {
-  const r = await fetch('/api/providers', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(collect())});
-  const d = await r.json();
-  msg(d.ok ? '已新增配置' : '新增失败', d.ok ? 'ok' : 'err');
-  renderSaved(d.saved || []);
 }
 async function activateProvider(id) {
   const r = await fetch('/api/providers/' + id + '/activate', {method:'POST'});
@@ -293,8 +377,11 @@ async function deleteProvider(id) {
   if (!confirm('确认删除这条配置？')) return;
   const r = await fetch('/api/providers/' + id, {method:'DELETE'});
   const d = await r.json();
-  if (d.ok) { msg('已删除', 'ok'); renderSaved(d.saved || []); }
-  else msg('删除失败: ' + (d.error && d.error.message || ''), 'err');
+  if (d.ok) {
+    msg('已删除', 'ok');
+    if (editId === id) { formMode = 'add'; editId = null; showTab('list'); }
+    await load();
+  } else msg('删除失败: ' + (d.error && d.error.message || ''), 'err');
 }
 function collect() {
   const headers = {};
@@ -324,44 +411,35 @@ async function load() {
     const sel = $('provider');
     sel.innerHTML = '<option value="">custom（通用）</option>' +
       Object.keys(presets).map(p => '<option value="'+p+'">'+p+'</option>').join('');
-    sel.value = d.provider || '';
     mimics = d.mimics || {};
     const msel = $('mimic');
     msel.innerHTML = Object.keys(mimics).map(p =>
       '<option value="'+p+'">'+p+'（默认 '+mimics[p].default_port+'）</option>').join('');
-    msel.value = d.mimic || 'vllm';
-    onMimicChange();
-    $('base_url').value = d.base_url || '';
-    $('chat_path').value = d.chat_path || '';
-    $('models_path').value = d.models_path || '';
-    $('timeout').value = d.timeout || 120;
-    $('max_context_tokens').value = d.max_context_tokens || '';
-    $('proxy').value = d.proxy || '';
-    $('trust_env_proxy').checked = !!d.trust_env_proxy;
-    $('host').value = d.host || '127.0.0.1';
-    $('port').value = d.port || 8000;
-    renderHeaders(d.headers || {});
+    activeId = d.active_id;
+    activeConfig = d;
     renderSaved(d.saved || []);
-    $('wb-card').hidden = d.provider !== 'workbuddy';
-    if (d.provider === 'workbuddy') await wbRefreshAccounts();
     msg('数据库: ' + d.config_path, '');
   } catch (e) { msg('读取配置失败: ' + e, 'err'); }
 }
 async function save() {
   try {
-    const r = await fetch('/api/config', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(collect())});
+    const url = formMode === 'add' ? '/api/providers' : '/api/providers/' + editId;
+    const r = await fetch(url, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(collect())});
     const d = await r.json();
     if (d.ok) {
-      msg('已保存并生效（仅更新当前配置行）' + (d.restart_required ? '；host/port 变更需重启网关' : ''), 'ok');
       renderSaved(d.saved || []);
       await load();
+      showTab('list');
+      if (formMode === 'add') msg('已新增配置，未激活；点列表中的「激活」后生效', 'ok');
+      else msg('已保存修改' + (d.active ? '（当前激活配置已热重载）' : '') +
+               (d.restart_required ? '；host/port 变更需重启网关' : ''), 'ok');
     } else msg('保存失败: ' + (d.error && d.error.message || '未知错误'), 'err');
   } catch (e) { msg('保存失败: ' + e, 'err'); }
 }
 async function testConn() {
   msg('正在测试上游连接...', '');
   try {
-    const r = await fetch('/api/test', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(collect())});
+    const r = await fetch('/api/test', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
     const d = await r.json();
     msg(d.ok ? ('连接成功，发现 ' + d.models + ' 个模型') : ('连接失败: ' + d.error), d.ok ? 'ok' : 'err');
   } catch (e) { msg('测试失败: ' + e, 'err'); }
@@ -431,6 +509,14 @@ def _saved_list(gateway) -> list[dict]:
     ]
 
 
+def _provider_row(gateway, row_id: int) -> dict:
+    """按 id 取配置行，复用现有 404 语义。"""
+    require(gateway.store is not None, "未启用数据库存储", 500, "store_unavailable")
+    row = next((item for item in gateway.store.all() if item["id"] == row_id), None)
+    require(row is not None, "配置行不存在", 404, "config_not_found")
+    return row
+
+
 def register_admin(app: web.Application, gateway) -> None:
     async def ui(_req: web.Request) -> web.Response:
         return web.Response(text=PAGE, content_type="text/html", charset="utf-8")
@@ -461,6 +547,14 @@ def register_admin(app: web.Application, gateway) -> None:
         old = gateway.config
         if gateway.store is not None:
             payload = config.to_dict()
+            # 表单不提交 workbuddy 等扩展字段，按原行补齐，避免抹掉已授权账号。
+            old_row = next(
+                (item["config"] for item in gateway.store.all()
+                 if item["id"] == gateway.active_id), {}
+            )
+            for key, value in old_row.items():
+                if key not in payload and key != "active":
+                    payload[key] = value
             payload["active"] = True
             gateway.active_id = gateway.store.upsert(payload, gateway.active_id)
         await gateway.reload(config)
@@ -502,6 +596,54 @@ def register_admin(app: web.Application, gateway) -> None:
         payload["active"] = False
         gateway.store.upsert(payload)
         return _json({"ok": True, "saved": _saved_list(gateway)})
+
+    async def get_provider(req: web.Request) -> web.Response:
+        try:
+            row_id = int(req.match_info["id"])
+        except ValueError as exc:
+            raise GatewayError(400, "配置 id 无效", "invalid_id") from exc
+        row = _provider_row(gateway, row_id)
+        data = config_from_data(row["config"], apply_env=False).to_dict(mask_secrets=True)
+        data["id"] = row_id
+        data["active"] = bool(row["config"].get("active"))
+        return _json(data)
+
+    async def update_provider(req: web.Request) -> web.Response:
+        try:
+            row_id = int(req.match_info["id"])
+        except ValueError as exc:
+            raise GatewayError(400, "配置 id 无效", "invalid_id") from exc
+        row = _provider_row(gateway, row_id)
+        try:
+            body = await req.json()
+        except (ValueError, UnicodeError) as exc:
+            raise GatewayError(400, "请求体不是合法 JSON", "invalid_json") from exc
+        require(isinstance(body, dict), "请求体必须是 JSON 对象")
+        # 脱敏值必须按被编辑行还原，否则会把激活行的密钥写进目标行。
+        current = config_from_data(row["config"], apply_env=False)
+        config = config_from_data(_restore_masks(body, current), apply_env=False)
+        payload = config.to_dict()
+        for key, value in row["config"].items():
+            if key not in payload and key != "active":
+                payload[key] = value
+        was_active = bool(row["config"].get("active"))
+        restart_required = False
+        if was_active and row_id == gateway.active_id:
+            old = gateway.config
+            payload["active"] = True
+            gateway.active_id = gateway.store.upsert(payload, row_id)
+            await gateway.reload(config)
+            restart_required = (config.host, config.port) != (old.host, old.port)
+        else:
+            # 非激活行只落库，不热重载也不改激活指针。
+            payload["active"] = was_active
+            gateway.store.upsert(payload, row_id)
+        return _json({
+            "ok": True,
+            "saved": _saved_list(gateway),
+            "active": was_active,
+            "restart_required": restart_required,
+        })
 
     async def activate_provider(req: web.Request) -> web.Response:
         require(gateway.store is not None, "未启用数据库存储", 500, "store_unavailable")
@@ -569,6 +711,8 @@ def register_admin(app: web.Application, gateway) -> None:
     app.router.add_post("/api/config", post_config)
     app.router.add_post("/api/test", test_config)
     app.router.add_post("/api/providers", add_provider)
+    app.router.add_get("/api/providers/{id}", get_provider)
+    app.router.add_post("/api/providers/{id}", update_provider)
     app.router.add_post("/api/providers/{id}/activate", activate_provider)
     app.router.add_delete("/api/providers/{id}", delete_provider)
     app.router.add_get("/api/workbuddy/accounts", wb_accounts)

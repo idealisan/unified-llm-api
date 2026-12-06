@@ -13,6 +13,9 @@ config.json
 # SQLite 配置库（含用户凭据，不入库）
 *.db
 
+# 临时调试文件（AGENTS.md 约定放在项目内 TMP/）
+TMP/
+
 # 编辑器 / 系统
 .DS_Store
 .idea/
