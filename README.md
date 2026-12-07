@@ -52,6 +52,8 @@
 
 Ollama 原生端点按官方协议返回：`/api/tags` 给出 `models` 列表，并按上游声明附带 `capabilities`；`/api/chat` 支持流式 NDJSON 与非流式 JSON（含 `thinking`、`tool_calls`、`done` / `done_reason`、token 统计），请求中的 `messages[].images` 会转为 OpenAI 图片内容片段，`think` 的布尔开关或模型自定义级别会分别转换/透传。LM Studio 的 `/api/v1/models` 按官方 `models[]` 结构返回顶层 `max_context_length`、`format` 与 `capabilities`（含 `vision`、`trained_for_tool_use`、`reasoning.allowed_options/default`）。
 
+为兼容 OpenCode 的 LM Studio 自动发现，`/api/v1/models` 始终包含 `max_context_length`（未知时为 `null`）；只有上下文长度已知时才生成 `loaded_instances`，且每项都带 `config.context_length`；`capabilities` 一旦出现就同时包含布尔型 `vision` 与 `trained_for_tool_use`。这样单个模型缺少可选信息不会导致 OpenCode 整份模型列表解码失败。
+
 ## WorkBuddy 账号授权
 
 `workbuddy` 适配器支持参考仓库那套官方授权流程（仅此适配器）：
@@ -307,6 +309,21 @@ curl http://127.0.0.1:1234/v1/chat/completions -H "Content-Type: application/jso
 - 网关不要求客户端鉴权，因此不要配置 `apiKey`。
 - OpenCode 的 vLLM 自动发现只读取 `id`、`owned_by`、`max_model_len` 并按文本输入输出注册模型，**不会消费网关模型卡里的图片、工具或推理 metadata**。如需这些能力，按 OpenCode 文档改用「兼容服务器」方式手动声明，这不是网关继续补字段就能让自动发现生效的。
 - 上游返回的推理内容可能位于 `reasoning_content` 或 `reasoning`，网关会分别保留；示例按 `reasoning_content` 设置 `reasoningField`，上游使用另一字段时相应调整。
+
+## OpenCode 接入（LM Studio 自动发现）
+
+OpenCode 内置的 LM Studio 插件会探测 `http://127.0.0.1:1234/api/v1/models`。使用 `--mimic lmstudio` 默认端口时无需额外配置；自定义地址可在 OpenCode 中设置 `providers.lmstudio.settings.baseURL`（包含 `/v1`）。
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "lmstudio": {
+      "settings": { "baseURL": "http://127.0.0.1:1234/v1" }
+    }
+  }
+}
+```
 
 ## 项目结构
 

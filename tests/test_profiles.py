@@ -207,7 +207,10 @@ class TestProfiles(unittest.TestCase):
         lm_model = lmstudio_models(openai)["models"][0]
         self.assertEqual(lm_model["key"], "m1")
         self.assertEqual(lm_model["max_context_length"], 8192)
-        self.assertEqual(lm_model["capabilities"], {"trained_for_tool_use": True})
+        self.assertEqual(lm_model["capabilities"], {
+            "vision": False,
+            "trained_for_tool_use": True,
+        })
         self.assertNotIn("capabilities", lm_model["loaded_instances"][0])
         self.assertEqual(lm_model["loaded_instances"][0]["config"]["context_length"],
                          8192)
@@ -248,9 +251,34 @@ class TestProfiles(unittest.TestCase):
         tags = ollama_models(openai)["models"][0]
         self.assertNotIn("capabilities", tags)
         lm = lmstudio_models(openai)["models"][0]
-        self.assertEqual(lm["capabilities"], {})
-        self.assertNotIn("max_context_length", lm)
-        self.assertEqual(lm["loaded_instances"][0]["config"], {})
+        self.assertNotIn("capabilities", lm)
+        self.assertIn("max_context_length", lm)
+        self.assertIsNone(lm["max_context_length"])
+        self.assertEqual(lm["loaded_instances"], [])
+
+    def test_lmstudio_models_satisfy_opencode_discovery_schema(self) -> None:
+        openai = {"data": [
+            {"id": "partial", "metadata": {"supports_tools": True}},
+            {"id": "unknown", "metadata": {"name": "Unknown"}},
+        ]}
+        models = lmstudio_models(openai)["models"]
+        self.assertEqual(models[0]["capabilities"], {
+            "vision": False,
+            "trained_for_tool_use": True,
+        })
+        for model in models:
+            self.assertIsInstance(model["type"], str)
+            self.assertIsInstance(model["key"], str)
+            self.assertIsInstance(model["display_name"], str)
+            self.assertIn("max_context_length", model)
+            self.assertIsInstance(model["loaded_instances"], list)
+            for instance in model["loaded_instances"]:
+                self.assertIsInstance(
+                    instance["config"]["context_length"], int)
+            if "capabilities" in model:
+                self.assertIsInstance(model["capabilities"]["vision"], bool)
+                self.assertIsInstance(
+                    model["capabilities"]["trained_for_tool_use"], bool)
 
     def test_lmstudio_reasoning_false_overrides_stale_levels(self) -> None:
         openai = {"data": [{
@@ -262,7 +290,7 @@ class TestProfiles(unittest.TestCase):
             },
         }]}
         lm = lmstudio_models(openai)["models"][0]
-        self.assertNotIn("reasoning", lm["capabilities"])
+        self.assertNotIn("reasoning", lm.get("capabilities", {}))
 
 
 class TestNativeEndpoints(unittest.IsolatedAsyncioTestCase):

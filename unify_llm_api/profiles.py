@@ -394,16 +394,29 @@ def ollama_models(openai_models: dict) -> dict:
 
 
 def lmstudio_models(openai_models: dict) -> dict:
-    """OpenAI 模型列表 -> LM Studio ``GET /api/v1/models`` 响应。"""
+    """OpenAI 模型列表 -> LM Studio ``GET /api/v1/models`` 响应。
+
+    OpenCode 的 LM Studio 自动发现会按固定 Schema 解码整个响应：
+    ``max_context_length`` 必须存在（可为 null），``loaded_instances``
+    的每项都必须带 ``config.context_length``；``capabilities`` 一旦出现，
+    就必须同时包含 ``vision`` 与 ``trained_for_tool_use`` 两个布尔值。
+    """
     models = []
     for item in (openai_models or {}).get("data") or []:
         meta = item.get("metadata") or {}
+        if not isinstance(meta, dict):
+            meta = {}
         context = item.get("max_model_len")
+        if type(context) is not int or context <= 0:
+            context = None
+        display_name = meta.get("name")
+        if not isinstance(display_name, str) or not display_name:
+            display_name = item["id"]
         model = {
             "type": "llm",
             "publisher": "unify-llm-api",
             "key": item["id"],
-            "display_name": meta.get("name") or item["id"],
+            "display_name": display_name,
             "architecture": meta.get("architecture")
                 if isinstance(meta.get("architecture"), str) else None,
             "format": meta.get("format") if isinstance(meta.get("format"), str) else None,
@@ -411,18 +424,29 @@ def lmstudio_models(openai_models: dict) -> dict:
                 if isinstance(meta.get("quantization"), (str, dict)) else None,
             "size_bytes": 0,
             "params_string": None,
-            "loaded_instances": [{
-                "id": item["id"],
-                "config": {},
-            }],
-            "capabilities": _lmstudio_capabilities(meta),
+            "loaded_instances": [],
+            "max_context_length": context,
             "description": None,
         }
-        if type(context) is int and context > 0:
-            model["max_context_length"] = context
-            model["loaded_instances"][0]["config"] = {
-                "context_length": context,
-                "max_context_length": context,
+        if context is not None:
+            model["loaded_instances"] = [{
+                "id": item["id"],
+                "config": {
+                    "context_length": context,
+                    "max_context_length": context,
+                },
+            }]
+
+        capabilities = _lmstudio_capabilities(meta)
+        if capabilities:
+            # OpenCode 要求这两个字段成对出现；未声明的一侧只能序列化为
+            # false，不能补成 true，也不能因缺字段让整份模型列表解码失败。
+            capabilities = {
+                "vision": _metadata_bool(meta, "supports_images") is True,
+                "trained_for_tool_use": _metadata_bool(meta, "supports_tools") is True,
+                **({"reasoning": capabilities["reasoning"]}
+                   if "reasoning" in capabilities else {}),
             }
+            model["capabilities"] = capabilities
         models.append(model)
     return {"models": models}
