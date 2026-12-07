@@ -256,14 +256,18 @@ class Gateway:
         return jresponse(lmstudio_models(await self._products()))
 
 
-def create_app(config: Config | None = None, db_path: str | None = None) -> web.Application:
+def create_gateway(config: Config | None = None,
+                   db_path: str | None = None) -> Gateway:
+    """创建并初始化网关实例，供管理端与模仿端共享。"""
     db_path = db_path or os.environ.get("UNIFY_CONFIG_DB", DEFAULT_DB_PATH)
     store = ConfigStore(db_path)
     store.initialize()
     if config is None:
         config = load_stored_config(db_path)
-    gateway = Gateway(config, store)
+    return Gateway(config, store)
 
+
+def _error_middleware():
     @web.middleware
     async def errors(req: web.Request, handler):
         try:
@@ -273,10 +277,18 @@ def create_app(config: Config | None = None, db_path: str | None = None) -> web.
         except Exception as exc:
             error = as_gateway_error(exc)
             return jresponse(error.body(), error.status)
+    return errors
 
-    app = web.Application(middlewares=[errors], client_max_size=16 * 1024 * 1024)
+
+def _base_app(gateway: Gateway) -> web.Application:
+    app = web.Application(middlewares=[_error_middleware()],
+                          client_max_size=16 * 1024 * 1024)
     app["gateway"] = gateway
-    # OpenAI / vLLM / LM Studio 通用接口
+    return app
+
+
+def _register_api_routes(app: web.Application, gateway: Gateway) -> None:
+    """客户端看到的模仿接口（OpenAI / Ollama / LM Studio）。"""
     app.router.add_get("/health", gateway.health)
     app.router.add_post("/v1/chat/completions", gateway.chat_completions)
     app.router.add_get("/v1/models", gateway.models)
@@ -291,9 +303,39 @@ def create_app(config: Config | None = None, db_path: str | None = None) -> web.
     # LM Studio 原生模型列表
     app.router.add_get("/api/v1/models", gateway.lmstudio_models)
 
+
+def _register_admin_routes(app: web.Application, gateway: Gateway) -> None:
     from .admin import register_admin
     register_admin(app, gateway)
 
+
+def create_mimic_app(gateway: Gateway) -> web.Application:
+    """只含客户端模仿接口，生命周期由调用方管理。"""
+    app = _base_app(gateway)
+    _register_api_routes(app, gateway)
+    return app
+
+
+def create_admin_app(gateway: Gateway) -> web.Application:
+    """只含管理界面与配置 API，生命周期由调用方管理。"""
+    app = _base_app(gateway)
+    _register_admin_routes(app, gateway)
+    return app
+
+
+def create_combined_app(gateway: Gateway) -> web.Application:
+    """管理端与模仿端合并到同一端口，生命周期由调用方管理。"""
+    app = _base_app(gateway)
+    _register_api_routes(app, gateway)
+    _register_admin_routes(app, gateway)
+    return app
+
+
+def create_app(config: Config | None = None,
+               db_path: str | None = None) -> web.Application:
+    """完整单端口应用（测试与兼容入口）。"""
+    gateway = create_gateway(config, db_path)
+    app = create_combined_app(gateway)
     app.on_startup.append(gateway.start)
     app.on_cleanup.append(gateway.close)
     return app

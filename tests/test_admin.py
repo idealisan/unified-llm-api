@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import json
+import socket
 import tempfile
 import unittest
 from pathlib import Path
 
-from aiohttp import web
+from aiohttp import ClientSession, web
 from aiohttp.test_utils import TestClient, TestServer
 
+from unify_llm_api.__main__ import _start_sites
 from unify_llm_api.config import MASK, Config, load_config
-from unify_llm_api.server import create_app
+from unify_llm_api.server import (create_admin_app, create_app, create_gateway,
+                                  create_mimic_app)
 from unify_llm_api.storage import ConfigStore
 
 
@@ -355,6 +358,66 @@ class TestAdmin(unittest.IsolatedAsyncioTestCase):
         data = await resp.json()
         self.assertFalse(data["ok"])
         self.assertIn("error", data)
+
+
+def _free_port() -> int:
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    sock.close()
+    return port
+
+
+class TestAdminPortSplit(unittest.IsolatedAsyncioTestCase):
+    """管理端与模仿端分端口：mimic 端口被占用时管理端仍可启动。"""
+
+    async def asyncSetUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.db_path = str(Path(self.tmp.name) / "providers.db")
+        self.gateway = None
+        self.runners: list[web.AppRunner] = []
+        self.blocker = None
+
+    async def asyncTearDown(self) -> None:
+        if self.blocker is not None:
+            self.blocker.close()
+        if self.gateway is not None:
+            await self.gateway.close(None)
+        for runner in self.runners:
+            await runner.cleanup()
+        self.tmp.cleanup()
+
+    async def test_admin_and_mimic_routes_are_split(self) -> None:
+        gateway = create_gateway(Config(base_url="https://example.com"),
+                                 self.db_path)
+        admin_paths = {route.resource.canonical
+                       for route in create_admin_app(gateway).router.routes()}
+        mimic_paths = {route.resource.canonical
+                       for route in create_mimic_app(gateway).router.routes()}
+        self.assertIn("/ui/", admin_paths)
+        self.assertIn("/api/config", admin_paths)
+        self.assertNotIn("/v1/models", admin_paths)
+        self.assertIn("/v1/models", mimic_paths)
+        self.assertIn("/api/chat", mimic_paths)
+        self.assertNotIn("/ui/", mimic_paths)
+        self.assertNotIn("/api/config", mimic_paths)
+
+    async def test_admin_starts_when_mimic_port_is_occupied(self) -> None:
+        self.blocker = socket.socket()
+        self.blocker.bind(("127.0.0.1", 0))
+        self.blocker.listen(1)
+        mimic_port = self.blocker.getsockname()[1]
+        admin_port = _free_port()
+        config = Config(base_url="https://example.com", port=mimic_port,
+                        admin_port=admin_port)
+        self.gateway, self.runners, admin_site, mimic_site = await _start_sites(
+            config, self.db_path, admin_port)
+        self.assertIsNotNone(admin_site)
+        self.assertIsNone(mimic_site)
+        async with ClientSession() as session:
+            async with session.get(f"http://127.0.0.1:{admin_port}/ui/") as resp:
+                self.assertEqual(resp.status, 200)
+                self.assertIn("unify-llm-api", await resp.text())
 
 
 if __name__ == "__main__":

@@ -52,6 +52,20 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(config.headers["X-Product"], "SaaS")
         self.assertEqual(config.headers["Authorization"], "Bearer x")
 
+    def test_admin_port_default_override_and_validation(self):
+        config = Config(base_url="https://example.com")
+        self.assertEqual(config.admin_port, 2766)
+        self.assertEqual(config.to_dict()["admin_port"], 2766)
+        with patch.dict(os.environ, {"UNIFY_ADMIN_PORT": "2888"}, clear=True):
+            self.assertEqual(
+                config_from_data({"base_url": "https://example.com"}).admin_port,
+                2888)
+        with self.assertRaises(GatewayError):
+            Config(base_url="https://example.com", admin_port=0)
+        with self.assertRaises(GatewayError):
+            config_from_data({"base_url": "https://example.com",
+                              "admin_port": "abc"}, apply_env=False)
+
     def test_name_validation_and_roundtrip(self):
         config = config_from_data({"base_url": "https://example.com",
                                    "provider": "workbuddy", "name": "  我的主号  "},

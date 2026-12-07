@@ -808,7 +808,8 @@ def register_admin(app: web.Application, gateway) -> None:
             "ok": True,
             "config": config.to_dict(mask_secrets=True),
             "saved": _saved_list(gateway),
-            "restart_required": (config.host, config.port) != (old.host, old.port),
+            "restart_required": (config.host, config.port, config.admin_port)
+                               != (old.host, old.port, old.admin_port),
         })
 
     async def test_config(req: web.Request) -> web.Response:
@@ -882,7 +883,8 @@ def register_admin(app: web.Application, gateway) -> None:
             payload["active"] = True
             gateway.active_id = gateway.store.upsert(payload, row_id)
             await gateway.reload(config)
-            restart_required = (config.host, config.port) != (old.host, old.port)
+            restart_required = (config.host, config.port, config.admin_port) != (
+                old.host, old.port, old.admin_port)
         else:
             # 非激活行只落库，不热重载也不改激活指针。
             payload["active"] = was_active

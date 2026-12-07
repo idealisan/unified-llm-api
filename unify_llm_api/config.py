@@ -63,6 +63,8 @@ class Config:
     max_context_tokens: int | None = None
     host: str = "127.0.0.1"
     port: int = 8000
+    # 管理界面独立监听端口；与模仿端口解耦，模仿端口被占用时仍可管理。
+    admin_port: int = 2766
     proxy: str | None = None
     trust_env_proxy: bool = False
     # 配置行里的非标准字段（如 workbuddy 授权数据）原样保留，不被配置层丢弃。
@@ -89,6 +91,8 @@ class Config:
                 "max_context_tokens 必须是正整数", 500, "invalid_config")
         require(isinstance(self.port, int) and 0 < self.port < 65536,
                 "port 必须是 1-65535 的整数", 500, "invalid_config")
+        require(isinstance(self.admin_port, int) and 0 < self.admin_port < 65536,
+                "admin_port 必须是 1-65535 的整数", 500, "invalid_config")
         if self.proxy is not None:
             require(isinstance(self.proxy, str), "proxy 必须是字符串", 500, "invalid_config")
             parsed_proxy = urlsplit(self.proxy)
@@ -126,6 +130,7 @@ class Config:
             "max_context_tokens": self.max_context_tokens,
             "host": self.host,
             "port": self.port,
+            "admin_port": self.admin_port,
             "proxy": self.proxy,
             "trust_env_proxy": self.trust_env_proxy,
         }
@@ -173,6 +178,7 @@ def config_from_data(data: dict, *, apply_env: bool = True) -> Config:
 
     try:
         port = int(pick("UNIFY_PORT", "port", profile.default_port))
+        admin_port = int(pick("UNIFY_ADMIN_PORT", "admin_port", 2766))
         timeout = float(pick("UNIFY_TIMEOUT", "timeout", 120))
     except (TypeError, ValueError) as exc:
         raise GatewayError(500, f"port/timeout 配置无效: {exc}", "invalid_config") from exc
@@ -200,7 +206,8 @@ def config_from_data(data: dict, *, apply_env: bool = True) -> Config:
 
     known = {
         "provider", "name", "mimic", "base_url", "headers", "chat_path", "models_path",
-        "timeout", "max_context_tokens", "host", "port", "proxy", "trust_env_proxy", "active",
+        "timeout", "max_context_tokens", "host", "port", "admin_port", "proxy",
+        "trust_env_proxy", "active",
     }
     return Config(
         base_url=base_url,
@@ -214,6 +221,7 @@ def config_from_data(data: dict, *, apply_env: bool = True) -> Config:
         max_context_tokens=max_context_tokens,
         host=pick("UNIFY_HOST", "host", "127.0.0.1"),
         port=port,
+        admin_port=admin_port,
         proxy=proxy,
         trust_env_proxy=trust_env_raw,
         extras={key: value for key, value in data.items() if key not in known},

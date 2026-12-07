@@ -121,6 +121,14 @@ Ollama 原生端点按官方协议返回：`/api/tags` 给出 `models` 列表，
 # 其他参数：./start.sh --host 0.0.0.0 --port 8000 --config /path/to/config.json
 ```
 
+**Windows 管理界面一键启动**：
+
+```bat
+start_admin.bat
+```
+
+脚本会用 `.venv` 启动网关并打开 `http://127.0.0.1:2766/ui/`。管理界面使用独立端口 `2766`，与模仿接口端口解耦：即使模仿端口（如 vLLM 的 8000）被占用，管理界面仍可正常启动和配置。
+
 手动启动：
 
 ```bash
@@ -175,7 +183,8 @@ configs
 - `base_url` / `chat_path` / `models_path`：通用模式下手动指定上游地址与接口路径。
 - `timeout`：上游请求超时（秒）。
 - `max_context_tokens`：可选的上下文窗口上限（正整数，`null` 表示不限制）。设置后，模型列表里的 `max_model_len`、`metadata.max_input_tokens` 与 `context_lengths` 都不会超过该值；Ollama / LM Studio 原生列表同步受限。用于主动缩小窗口、降低资源占用与费用。
-- `host` / `port`：网关监听地址，默认 `8000`。
+- `host` / `port`：模仿接口监听地址，默认 `8000`（由 mimic 决定）。
+- `admin_port`：管理界面独立监听端口，默认 `2766`，与 `port` 无关；模仿端口被占用时管理界面仍可用。
 
 ### 限制上下文窗口
 
@@ -192,17 +201,17 @@ configs
 
 代理只作用于网关发往上游的请求，不影响客户端访问网关本身。
 
-环境变量：`UNIFY_CONFIG_DB`、`UNIFY_CONFIG`（旧配置迁移路径）、`UNIFY_PROVIDER`、`UNIFY_NAME`、`UNIFY_MIMIC`、`UNIFY_BASE_URL`、`UNIFY_HEADERS`（JSON 字符串）、`UNIFY_CHAT_PATH`、`UNIFY_MODELS_PATH`、`UNIFY_TIMEOUT`、`UNIFY_MAX_CONTEXT_TOKENS`、`UNIFY_HOST`、`UNIFY_PORT`、`UNIFY_PROXY`、`UNIFY_TRUST_ENV_PROXY`。
+环境变量：`UNIFY_CONFIG_DB`、`UNIFY_CONFIG`（旧配置迁移路径）、`UNIFY_PROVIDER`、`UNIFY_NAME`、`UNIFY_MIMIC`、`UNIFY_BASE_URL`、`UNIFY_HEADERS`（JSON 字符串）、`UNIFY_CHAT_PATH`、`UNIFY_MODELS_PATH`、`UNIFY_TIMEOUT`、`UNIFY_MAX_CONTEXT_TOKENS`、`UNIFY_HOST`、`UNIFY_PORT`、`UNIFY_ADMIN_PORT`、`UNIFY_PROXY`、`UNIFY_TRUST_ENV_PROXY`。
 
 命令行也可覆盖监听地址和数据库路径：
 
 ```bash
-python -m unify_llm_api --host 0.0.0.0 --port 8000 --db providers_configuration.db --config config.json
+python -m unify_llm_api --host 0.0.0.0 --port 8000 --admin-port 2766 --db providers_configuration.db --config config.json
 ```
 
 ## Web 管理界面
 
-打开 `http://127.0.0.1:8000/ui/`，默认进入「配置列表」tab，可以看到数据库里所有已保存的配置。列表上方有「+ 新增配置」，每一行都有「编辑」「删除」按钮（未激活的行另有「激活」）。点新增或编辑会切到「新增 / 编辑配置」tab，两者复用同一套表单，仅标题与保存按钮不同。删除当前激活的配置时会自动切换到剩下的一条；最后一条不可删除。第三个「用量统计」tab 可刷新并查看总体、按自然日、按自然月的 token 用量。WorkBuddy 授权卡片在「编辑」任意 workbuddy 配置行（包括未激活行）时都会显示，授权账号写入被编辑的那一行。
+管理界面使用**独立端口**，默认 `http://127.0.0.1:2766/ui/`（可用 `--admin-port` 或 `UNIFY_ADMIN_PORT` 覆盖），与模仿接口端口无关；即使模仿端口被占用，管理界面仍能启动。默认进入「配置列表」tab，可以看到数据库里所有已保存的配置。列表上方有「+ 新增配置」，每一行都有「编辑」「删除」按钮（未激活的行另有「激活」）。点新增或编辑会切到「新增 / 编辑配置」tab，两者复用同一套表单，仅标题与保存按钮不同。删除当前激活的配置时会自动切换到剩下的一条；最后一条不可删除。第三个「用量统计」tab 可刷新并查看总体、按自然日、按自然月的 token 用量。WorkBuddy 授权卡片在「编辑」任意 workbuddy 配置行（包括未激活行）时都会显示，授权账号写入被编辑的那一行。
 
 - 「测试上游连接」「查看当前模型」都放在列表 tab，针对当前激活的配置。模型列表可点「名称」或「价格 / 费率」表头排序，再点一次切换升降序。
 - provider 选 `workbuddy` 时，表单自动隐藏上游 URL、对话/模型路径与自定义请求头：这些由内置预设固定，`X-Domain` 由适配器按域名生成、Authorization 由账号授权生成，保存时按预设覆盖。只保留代理、环境变量代理开关、最大上下文 Token、模仿服务以及网关自身的 timeout/host/port。国际站按授权账号的 region 自动切换到 `www.workbuddy.ai`。
@@ -300,6 +309,7 @@ curl http://127.0.0.1:1234/v1/chat/completions -H "Content-Type: application/jso
 ```
 unify-llm-api/
 ├── start.sh                 # Mac/Linux 一键启动脚本
+├── start_admin.bat          # Windows 管理界面一键启动（默认 2766）
 ├── config.example.json      # 配置示例
 ├── requirements.txt
 ├── unify_llm_api/
