@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+from pathlib import Path
 
 from aiohttp import web
 
@@ -15,12 +16,15 @@ from .upstream import Upstream
 
 logger = logging.getLogger("unify_llm_api.admin")
 
+FAVICON_PATH = Path(__file__).with_name("favicon.svg")
+
 PAGE = r"""<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>unify-llm-api 管理</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <style>
   :root { color-scheme: light dark; --bg:#f7f8fa; --card:#fff; --fg:#1f2329; --mut:#6b7280; --line:#e5e7eb; --ok:#16a34a; --err:#dc2626; }
   @media (prefers-color-scheme: dark) { :root { --bg:#14161a; --card:#1f2329; --fg:#e5e7eb; --mut:#9ca3af; --line:#374151; } }
@@ -782,6 +786,14 @@ def register_admin(app: web.Application, gateway) -> None:
     async def ui(_req: web.Request) -> web.Response:
         return web.Response(text=PAGE, content_type="text/html", charset="utf-8")
 
+    async def favicon(_req: web.Request) -> web.Response:
+        try:
+            data = FAVICON_PATH.read_bytes()
+        except OSError:
+            raise web.HTTPNotFound()
+        return web.Response(body=data, content_type="image/svg+xml",
+                            headers={"Cache-Control": "public, max-age=86400"})
+
     async def get_config(_req: web.Request) -> web.Response:
         data = gateway.config.to_dict(mask_secrets=True)
         data["providers"] = {
@@ -1011,6 +1023,7 @@ def register_admin(app: web.Application, gateway) -> None:
 
     app.router.add_get("/ui", ui)
     app.router.add_get("/ui/", ui)
+    app.router.add_get("/favicon.svg", favicon)
     app.router.add_get("/api/config", get_config)
     app.router.add_get("/api/usage", get_usage)
     app.router.add_post("/api/config", post_config)

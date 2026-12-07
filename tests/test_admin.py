@@ -445,6 +445,21 @@ class TestAdminPortSplit(unittest.IsolatedAsyncioTestCase):
         finally:
             await client.close()
 
+    async def test_favicon_is_served(self) -> None:
+        gateway = create_gateway(Config(base_url="https://example.com"),
+                                 self.db_path)
+        client = TestClient(TestServer(create_admin_app(gateway)))
+        await client.start_server()
+        try:
+            resp = await client.get("/favicon.svg")
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(resp.content_type, "image/svg+xml")
+            self.assertIn("<svg", await resp.text())
+            resp = await client.get("/ui/")
+            self.assertIn('rel="icon"', await resp.text())
+        finally:
+            await client.close()
+
     async def test_admin_models_endpoint_works(self) -> None:
         # 管理页「查看当前模型」走管理端 /v1/models，不依赖模仿端口。
         upstream = web.Application()
