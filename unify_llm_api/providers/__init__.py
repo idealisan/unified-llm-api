@@ -8,11 +8,12 @@ from __future__ import annotations
 from ..errors import GatewayError
 from .base import GenericAdapter, ProviderAdapter
 from .tencent_cnb import TencentCnbAdapter
+from .vllm import VLLMAdapter
 from .workbuddy import WorkBuddyAdapter
 
 ADAPTERS: dict[str, ProviderAdapter] = {
     adapter.name: adapter
-    for adapter in (GenericAdapter(), TencentCnbAdapter(), WorkBuddyAdapter())
+    for adapter in (GenericAdapter(), TencentCnbAdapter(), VLLMAdapter(), WorkBuddyAdapter())
 }
 
 # 供管理界面展示的具名预设（不含通用模式）。
@@ -35,4 +36,4 @@ def get_adapter(name: str | None) -> ProviderAdapter:
 
 
 __all__ = ["ADAPTERS", "PROVIDERS", "GenericAdapter", "ProviderAdapter",
-           "TencentCnbAdapter", "WorkBuddyAdapter", "get_adapter"]
+           "TencentCnbAdapter", "VLLMAdapter", "WorkBuddyAdapter", "get_adapter"]

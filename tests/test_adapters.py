@@ -13,7 +13,8 @@ from aiohttp.test_utils import TestClient, TestServer
 from unify_llm_api.config import Config
 from unify_llm_api.errors import GatewayError
 from unify_llm_api.providers import (ADAPTERS, GenericAdapter, ProviderAdapter,
-                                     TencentCnbAdapter, WorkBuddyAdapter, get_adapter)
+                                     TencentCnbAdapter, VLLMAdapter,
+                                     WorkBuddyAdapter, get_adapter)
 from unify_llm_api.server import create_app
 from unify_llm_api.upstream import Upstream
 
@@ -25,9 +26,42 @@ class TestAdapters(unittest.TestCase):
 
     def test_registry_resolution(self):
         self.assertIsInstance(get_adapter("tencent_cnb"), TencentCnbAdapter)
+        self.assertIsInstance(get_adapter("vllm"), VLLMAdapter)
         self.assertIsInstance(get_adapter(None), GenericAdapter)
         with self.assertRaises(GatewayError):
             get_adapter("not_registered")
+
+    def test_vllm_adapter(self):
+        adapter = get_adapter("vllm")
+        self.assertIsInstance(adapter, VLLMAdapter)
+        config = adapter.default_config()
+        self.assertEqual(config["base_url"], "http://localhost:8000/v1")
+        self.assertEqual(config["chat_path"], "/chat/completions")
+        self.assertEqual(config["models_path"], "/models")
+        self.assertEqual(config["headers"], {})
+
+    def test_vllm_to_openai_models(self):
+        adapter = get_adapter("vllm")
+        product = {
+            "object": "list",
+            "data": [
+                {"id": "meta-llama/Llama-3-8b-instruct", "object": "model",
+                 "created": 0, "owned_by": "vllm"},
+                {"id": "Qwen/Qwen2.5-7b-instruct", "object": "model",
+                 "created": 1, "owned_by": "vllm"},
+            ],
+        }
+        result = adapter.to_openai_models(product)
+        self.assertEqual(result["object"], "list")
+        ids = [m["id"] for m in result["data"]]
+        self.assertEqual(ids, ["Qwen/Qwen2.5-7b-instruct", "meta-llama/Llama-3-8b-instruct"])
+        for m in result["data"]:
+            self.assertEqual(m["object"], "model")
+            self.assertEqual(m["root"], m["id"])
+            self.assertIsNone(m["max_model_len"])
+            self.assertEqual(m["metadata"]["name"], m["id"])
+            self.assertEqual(m["metadata"]["supports_tools"], False)
+            self.assertEqual(m["metadata"]["supports_images"], False)
 
     def test_workbuddy_adapter(self):
         adapter = get_adapter("workbuddy")

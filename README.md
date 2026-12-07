@@ -28,9 +28,10 @@
 内置适配器：
 
 - `tencent_cnb`：腾讯云原生构建（CNB）AI IDE API。
+- `vllm`：vLLM OpenAI 兼容 API。vLLM 自身已提供 OpenAI 兼容端点，网关复用默认请求/响应/用量转换；仅需在配置里填上游 `base_url`（如 `http://localhost:8000/v1`）与鉴权 header 即可，无需额外转换逻辑。
 - `workbuddy`：腾讯 WorkBuddy / CodeBuddy 官方 API。除 IDE 风格 header 外，还会按 `base_url` 动态生成 `X-Domain`（用户配置中的同名 header 优先）。国际站可把 `base_url` 改为 `https://www.workbuddy.ai` 并覆盖相应 IDE header。
 
-`tencent_cnb` 和通用模式只做格式转换：token 由用户自行放进本地配置的 `Authorization` header。`workbuddy` 额外内置了一套官方账号授权（见下）。
+`tencent_cnb`、`vllm` 和通用模式只做格式转换：token 由用户自行放进本地配置的 `Authorization` header。`workbuddy` 额外内置了一套官方账号授权（见下）。
 
 ## 对外模仿的服务
 
