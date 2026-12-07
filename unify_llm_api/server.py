@@ -272,6 +272,9 @@ def _error_middleware():
     async def errors(req: web.Request, handler):
         try:
             return await handler(req)
+        except web.HTTPException:
+            # 404/405 等 HTTP 语义异常交回 aiohttp，避免被误报成 500。
+            raise
         except GatewayError as exc:
             return jresponse(exc.body(), exc.status)
         except Exception as exc:
@@ -320,6 +323,15 @@ def create_admin_app(gateway: Gateway) -> web.Application:
     """只含管理界面与配置 API，生命周期由调用方管理。"""
     app = _base_app(gateway)
     _register_admin_routes(app, gateway)
+    # 管理页「查看当前模型」走同源 /v1/models；即使模仿端口被占用也能用。
+    app.router.add_get("/v1/models", gateway.models)
+    app.router.add_get("/v1/models/{model_id}", gateway.model)
+
+    async def index(_req: web.Request) -> web.Response:
+        # 直接打开管理端口根路径时进入管理页。
+        raise web.HTTPFound("/ui/")
+
+    app.router.add_get("/", index)
     return app
 
 

@@ -396,8 +396,11 @@ class TestAdminPortSplit(unittest.IsolatedAsyncioTestCase):
                        for route in create_mimic_app(gateway).router.routes()}
         self.assertIn("/ui/", admin_paths)
         self.assertIn("/api/config", admin_paths)
-        self.assertNotIn("/v1/models", admin_paths)
+        # 管理页「查看当前模型」需要同源 /v1/models，但对话接口只在模仿端。
+        self.assertIn("/v1/models", admin_paths)
+        self.assertNotIn("/v1/chat/completions", admin_paths)
         self.assertIn("/v1/models", mimic_paths)
+        self.assertIn("/v1/chat/completions", mimic_paths)
         self.assertIn("/api/chat", mimic_paths)
         self.assertNotIn("/ui/", mimic_paths)
         self.assertNotIn("/api/config", mimic_paths)
@@ -418,6 +421,60 @@ class TestAdminPortSplit(unittest.IsolatedAsyncioTestCase):
             async with session.get(f"http://127.0.0.1:{admin_port}/ui/") as resp:
                 self.assertEqual(resp.status, 200)
                 self.assertIn("unify-llm-api", await resp.text())
+
+    async def test_admin_root_redirects_to_ui(self) -> None:
+        gateway = create_gateway(Config(base_url="https://example.com"),
+                                 self.db_path)
+        client = TestClient(TestServer(create_admin_app(gateway)))
+        await client.start_server()
+        try:
+            resp = await client.get("/", allow_redirects=False)
+            self.assertEqual(resp.status, 302)
+            self.assertEqual(resp.headers["Location"], "/ui/")
+            resp = await client.get("/ui/")
+            self.assertEqual(resp.status, 200)
+            resp = await client.get("/not-exist")
+            self.assertEqual(resp.status, 404)
+        finally:
+            await client.close()
+
+    async def test_admin_models_endpoint_works(self) -> None:
+        # 管理页「查看当前模型」走管理端 /v1/models，不依赖模仿端口。
+        upstream = web.Application()
+        upstream.router.add_get("/v3/config", models_upstream)
+        server = TestClient(TestServer(upstream))
+        await server.start_server()
+        try:
+            config = Config(base_url=str(server.make_url("")),
+                            chat_path="/v2/chat/completions",
+                            models_path="/v3/config")
+            gateway = create_gateway(config, self.db_path)
+            await gateway.start(None)
+            try:
+                client = TestClient(TestServer(create_admin_app(gateway)))
+                await client.start_server()
+                try:
+                    resp = await client.get("/v1/models")
+                    self.assertEqual(resp.status, 200)
+                    data = await resp.json()
+                    self.assertEqual(data["data"][0]["id"], "m1")
+                finally:
+                    await client.close()
+            finally:
+                await gateway.close(None)
+        finally:
+            await server.close()
+
+    async def test_mimic_unknown_path_is_404(self) -> None:
+        gateway = create_gateway(Config(base_url="https://example.com"),
+                                 self.db_path)
+        client = TestClient(TestServer(create_mimic_app(gateway)))
+        await client.start_server()
+        try:
+            resp = await client.get("/not-exist")
+            self.assertEqual(resp.status, 404)
+        finally:
+            await client.close()
 
 
 if __name__ == "__main__":
