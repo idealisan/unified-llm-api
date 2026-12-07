@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import json
 import logging
@@ -23,6 +24,7 @@ from .upstream import Upstream
 from .usage import UsageCounters, UsageTracker
 
 logger = logging.getLogger("unify_llm_api")
+SITE_STATE_KEY = web.AppKey("site_state", dict)
 
 
 def jresponse(value: dict, status: int = 200) -> web.Response:
@@ -58,6 +60,13 @@ class Gateway:
         # 模仿端口实际监听状态，供管理界面展示；None 表示尚未启动或未知。
         self.mimic_listening: bool | None = None
         self.mimic_error: str | None = None
+        # 运行时实际监听地址；配置里的 host/port 可能是待重启的管理端地址。
+        self.runtime_mimic_host: str | None = None
+        self.runtime_mimic_port: int | None = None
+        # 由 __main__ 注入；测试里的单应用模式没有独立监听器，仍走热重载。
+        self.runtime = None
+        # 串行化管理端的配置保存、激活、删除与监听切换。
+        self.config_lock = asyncio.Lock()
 
     def _make_auth(self, config: Config) -> WorkBuddyAuth | None:
         if config.provider != "workbuddy" or self.store is None or self.active_id is None:
@@ -94,14 +103,26 @@ class Gateway:
         await self.upstream.close()
 
     async def reload(self, config: Config) -> None:
-        """不重启进程地替换上游配置。"""
-        await self.upstream.close()
+        """不重启进程地替换上游配置；新上游启动成功后才替换旧状态。"""
+        adapter = get_adapter(config.provider)
+        profile = get_profile(config.mimic)
+        auth = self._make_auth(config)
+        upstream = Upstream(config, adapter, auth)
+        try:
+            await upstream.start()
+        except Exception:
+            await upstream.close()
+            raise
+        old_upstream = self.upstream
         self.config = config
-        self.adapter = get_adapter(config.provider)
-        self.profile = get_profile(config.mimic)
-        self.auth = self._make_auth(config)
-        self.upstream = Upstream(config, self.adapter, self.auth)
-        await self.upstream.start()
+        self.adapter = adapter
+        self.profile = profile
+        self.auth = auth
+        self.upstream = upstream
+        try:
+            await old_upstream.close()
+        except Exception:
+            logger.warning("关闭旧上游连接失败", exc_info=True)
         logger.info("热重载配置 provider=%s mimic=%s host=%s port=%s",
                     config.provider, config.mimic, config.host, config.port)
 
@@ -259,6 +280,196 @@ class Gateway:
         return jresponse(lmstudio_models(await self._products()))
 
 
+class ListenerTransaction:
+    """一次模仿监听切换的预绑定结果；提交前旧监听始终保持不变。"""
+
+    def __init__(self, manager: RuntimeListeners, config: Config, kind: str,
+                 runner: web.AppRunner | None = None,
+                 site: web.TCPSite | None = None):
+        self.manager = manager
+        self.config = config
+        self.kind = kind
+        self.runner = runner
+        self.site = site
+        self.finished = False
+
+    async def commit(self) -> None:
+        if self.finished:
+            return
+        self.finished = True
+        await self.manager.commit(self)
+
+    async def rollback(self) -> None:
+        if self.finished:
+            return
+        self.finished = True
+        await self.manager.rollback(self)
+
+
+class RuntimeListeners:
+    """管理端与模仿端监听器；只动态切换模仿端，管理端保持原监听。"""
+
+    def __init__(self, gateway: Gateway, admin_host: str, admin_port: int):
+        self.gateway = gateway
+        self.admin_host = admin_host
+        self.admin_port = admin_port
+        self.admin_runner: web.AppRunner | None = None
+        self.admin_site: web.TCPSite | None = None
+        self.mimic_runner: web.AppRunner | None = None
+        self.mimic_site: web.TCPSite | None = None
+        self.mimic_host: str | None = None
+        self.mimic_port: int | None = None
+        # _start_sites 返回这个活动列表，调用方退出时统一清理。
+        self.runners: list[web.AppRunner] = []
+        self._lock = asyncio.Lock()
+
+    async def start(self) -> None:
+        config = self.gateway.config
+        combined = self.admin_port == config.port
+        mode = "combined" if combined else "admin"
+        self.admin_runner = web.AppRunner(create_runtime_app(self.gateway, mode))
+        await self.admin_runner.setup()
+        self.runners.append(self.admin_runner)
+        self.admin_site = web.TCPSite(self.admin_runner, self.admin_host,
+                                      self.admin_port)
+        await self.admin_site.start()
+        logger.info("管理界面已启动: http://%s:%s/ui/",
+                    self.admin_host, self.admin_port)
+
+        if combined:
+            self.mimic_runner = self.admin_runner
+            self.mimic_site = self.admin_site
+            self.mimic_host = self.admin_host
+            self.mimic_port = self.admin_port
+            self._set_status(True, self.mimic_host, self.mimic_port, None)
+            logger.info("网关与管理界面共用监听: http://%s:%s (mimic=%s)",
+                        config.host, config.port, config.mimic)
+            return
+
+        try:
+            runner, site = await self._bind_mimic(config.host, config.port)
+        except OSError as exc:
+            self._set_status(False, config.host, config.port, str(exc))
+            logger.error(
+                "模仿端口 %s:%s 绑定失败: %s；管理界面仍可用: http://%s:%s/ui/",
+                config.host, config.port, exc, self.admin_host, self.admin_port,
+            )
+            return
+        self.mimic_runner, self.mimic_site = runner, site
+        self.mimic_host, self.mimic_port = config.host, config.port
+        self.runners.append(runner)
+        self._set_status(True, config.host, config.port, None)
+        logger.info("网关已启动: http://%s:%s (mimic=%s)",
+                    config.host, config.port, config.mimic)
+
+    async def _bind_mimic(self, host: str, port: int):
+        runner = web.AppRunner(create_mimic_app(self.gateway))
+        try:
+            await runner.setup()
+            site = web.TCPSite(runner, host, port)
+            await site.start()
+        except Exception:
+            await runner.cleanup()
+            raise
+        return runner, site
+
+    def _set_status(self, listening: bool, host: str | None,
+                    port: int | None, error: str | None) -> None:
+        self.gateway.mimic_listening = listening
+        self.gateway.runtime_mimic_host = host
+        self.gateway.runtime_mimic_port = port
+        self.gateway.mimic_error = error
+
+    async def prepare(self, config: Config) -> ListenerTransaction:
+        """预绑定目标模仿端口；失败时不修改当前监听和配置。"""
+        async with self._lock:
+            target = (config.host, config.port)
+            admin_target = (self.admin_host, self.admin_port)
+            if target == admin_target:
+                return ListenerTransaction(self, config, "reuse_admin")
+            if (self.mimic_site is not None and
+                    target == (self.mimic_host, self.mimic_port)):
+                return ListenerTransaction(self, config, "same")
+            try:
+                runner, site = await self._bind_mimic(config.host, config.port)
+            except OSError as exc:
+                message = f"模仿端口 {config.host}:{config.port} 绑定失败: {exc}"
+                if self.mimic_site is not None:
+                    message += f"；继续保留原监听 {self.mimic_host}:{self.mimic_port}"
+                else:
+                    message += "；管理端不受影响"
+                logger.error("%s", message)
+                raise GatewayError(409, message, "mimic_port_unavailable") from exc
+            return ListenerTransaction(self, config, "new", runner, site)
+
+    async def commit(self, txn: ListenerTransaction) -> None:
+        """新上游已生效后切换监听；旧监听清理失败不影响新服务。"""
+        async with self._lock:
+            old_site, old_runner = self.mimic_site, self.mimic_runner
+            old_was_admin = old_site is not None and old_site is self.admin_site
+            if txn.kind == "new":
+                self.runners.append(txn.runner)
+                self.mimic_runner, self.mimic_site = txn.runner, txn.site
+                self.mimic_host, self.mimic_port = txn.config.host, txn.config.port
+                if old_was_admin:
+                    self.admin_runner.app[SITE_STATE_KEY]["mode"] = "admin"
+                if old_site is not None and not old_was_admin:
+                    await self._retire(old_site, old_runner)
+            elif txn.kind == "reuse_admin":
+                self.admin_runner.app[SITE_STATE_KEY]["mode"] = "combined"
+                self.mimic_runner, self.mimic_site = self.admin_runner, self.admin_site
+                self.mimic_host, self.mimic_port = self.admin_host, self.admin_port
+                if old_site is not None and not old_was_admin:
+                    await self._retire(old_site, old_runner)
+            else:  # 端口未变化，只同步画像和状态。
+                if self.mimic_site is self.admin_site:
+                    self.admin_runner.app[SITE_STATE_KEY]["mode"] = "combined"
+                elif self.mimic_site is not None:
+                    self.admin_runner.app[SITE_STATE_KEY]["mode"] = "admin"
+                self.mimic_host, self.mimic_port = txn.config.host, txn.config.port
+            self._set_status(True, self.mimic_host, self.mimic_port, None)
+
+    async def rollback(self, txn: ListenerTransaction) -> None:
+        """丢弃预绑定监听，旧监听、旧画像和旧配置保持原样。"""
+        async with self._lock:
+            if txn.kind == "new":
+                await self._retire(txn.site, txn.runner)
+
+    async def _retire(self, site, runner) -> None:
+        if site is not None:
+            try:
+                await site.stop()
+            except Exception:
+                logger.warning("停止旧模仿监听失败", exc_info=True)
+        if runner is not None and runner is not self.admin_runner:
+            try:
+                await runner.cleanup()
+            except Exception:
+                logger.warning("清理旧模仿监听 runner 失败", exc_info=True)
+            if runner in self.runners:
+                self.runners.remove(runner)
+
+    async def close(self) -> None:
+        async with self._lock:
+            sites = []
+            for site in (self.mimic_site, self.admin_site):
+                if site is not None and site not in sites:
+                    sites.append(site)
+            for site in sites:
+                try:
+                    await site.stop()
+                except Exception:
+                    logger.warning("停止监听失败", exc_info=True)
+            for runner in list(self.runners):
+                try:
+                    await runner.cleanup()
+                except Exception:
+                    logger.warning("清理监听 runner 失败", exc_info=True)
+            self.runners.clear()
+            self.mimic_site = None
+            self.mimic_runner = None
+
+
 def create_gateway(config: Config | None = None,
                    db_path: str | None = None) -> Gateway:
     """创建并初始化网关实例，供管理端与模仿端共享。"""
@@ -286,14 +497,54 @@ def _error_middleware():
     return errors
 
 
-def _base_app(gateway: Gateway) -> web.Application:
-    app = web.Application(middlewares=[_error_middleware()],
+_ADMIN_PATH_PREFIXES = (
+    "/ui", "/favicon.svg", "/api/config", "/api/usage", "/api/providers",
+    "/api/workbuddy", "/api/test",
+)
+_MIMIC_ONLY_PATHS = {
+    "/health", "/v1/chat/completions", "/api/version", "/api/tags",
+    "/api/chat", "/api/v1/models",
+}
+
+
+def _path_has_prefix(path: str, prefix: str) -> bool:
+    return path == prefix or path.startswith(prefix + "/")
+
+
+@web.middleware
+async def _site_gate_middleware(req: web.Request, handler):
+    """按站点角色开放接口；合并/拆分监听时无需重建应用。"""
+    mode = req.app.get(SITE_STATE_KEY, {"mode": "combined"})["mode"]
+    if mode == "combined":
+        return await handler(req)
+    path = req.path
+    # 根路径由分发 handler 按角色返回 Ollama 探针或管理页跳转；
+    # 模型列表是管理页「查看当前模型」与模仿端共用的只读接口。
+    if path == "/" or (req.method == "GET" and
+                       (path == "/v1/models" or path.startswith("/v1/models/"))):
+        return await handler(req)
+    if mode == "admin" and path in _MIMIC_ONLY_PATHS:
+        raise web.HTTPNotFound()
+    if mode == "mimic" and any(_path_has_prefix(path, prefix)
+                               for prefix in _ADMIN_PATH_PREFIXES):
+        raise web.HTTPNotFound()
+    return await handler(req)
+
+
+def _base_app(gateway: Gateway, site_mode: str | None = None) -> web.Application:
+    middlewares = [_error_middleware()]
+    if site_mode is not None:
+        middlewares.append(_site_gate_middleware)
+    app = web.Application(middlewares=middlewares,
                           client_max_size=16 * 1024 * 1024)
     app["gateway"] = gateway
+    if site_mode is not None:
+        app[SITE_STATE_KEY] = {"mode": site_mode}
     return app
 
 
-def _register_api_routes(app: web.Application, gateway: Gateway) -> None:
+def _register_api_routes(app: web.Application, gateway: Gateway,
+                         include_root: bool = True) -> None:
     """客户端看到的模仿接口（OpenAI / Ollama / LM Studio）。"""
     app.router.add_get("/health", gateway.health)
     app.router.add_post("/v1/chat/completions", gateway.chat_completions)
@@ -301,7 +552,8 @@ def _register_api_routes(app: web.Application, gateway: Gateway) -> None:
     app.router.add_get("/v1/models/{model_id}", gateway.model)
 
     # Ollama 原生端点（任何画像下都可用，方便客户端直接用 Ollama 模式接入）
-    app.router.add_get("/", gateway.ollama_root)
+    if include_root:
+        app.router.add_get("/", gateway.ollama_root)
     app.router.add_get("/api/version", gateway.ollama_version)
     app.router.add_get("/api/tags", gateway.ollama_tags)
     app.router.add_post("/api/chat", gateway.ollama_chat)
@@ -343,6 +595,21 @@ def create_combined_app(gateway: Gateway) -> web.Application:
     app = _base_app(gateway)
     _register_api_routes(app, gateway)
     _register_admin_routes(app, gateway)
+    return app
+
+
+def create_runtime_app(gateway: Gateway, site_mode: str) -> web.Application:
+    """运行时站点应用：角色可变，支持合并端口与独立端口之间热切换。"""
+    app = _base_app(gateway, site_mode=site_mode)
+    _register_api_routes(app, gateway, include_root=False)
+    _register_admin_routes(app, gateway)
+
+    async def root(req: web.Request) -> web.Response:
+        if "mimic" in req.app[SITE_STATE_KEY]["mode"]:
+            return await gateway.ollama_root(req)
+        raise web.HTTPFound("/ui/")
+
+    app.router.add_get("/", root)
     return app
 
 

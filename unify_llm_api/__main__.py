@@ -8,12 +8,9 @@ import logging
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
-from aiohttp import web
-
 from .config import load_stored_config
 from .profiles import get_profile
-from .server import (create_admin_app, create_combined_app, create_gateway,
-                     create_mimic_app)
+from .server import RuntimeListeners, create_gateway
 
 LOG_PATH = Path("logs/gateway.log")
 LOG_MAX_BYTES = 5 * 1024 * 1024  # 单文件 5 MB，超过后轮转
@@ -37,67 +34,31 @@ async def _start_sites(config, db_path: str | None, admin_port: int):
     """启动管理端与模仿端；模仿端口被占用时管理端仍保持运行。
 
     返回 (gateway, runners, admin_site, mimic_site)；mimic_site 为 None
-    表示模仿端口绑定失败，但管理端已经可用。
+    表示模仿端口绑定失败，但管理端已经可用。运行时监听器挂在
+    gateway.runtime 上，管理端保存/激活配置时可动态切换模仿端口。
     """
     gateway = create_gateway(config, db_path)
     await gateway.start(None)
-    runners: list[web.AppRunner] = []
+    runtime = RuntimeListeners(gateway, config.host, admin_port)
+    gateway.runtime = runtime
     try:
-        if admin_port == config.port:
-            # 同一端口时合并为一个应用，避免重复绑定。
-            runner = web.AppRunner(create_combined_app(gateway))
-            await runner.setup()
-            runners.append(runner)
-            admin_site = web.TCPSite(runner, config.host, config.port)
-            await admin_site.start()
-            gateway.mimic_listening = True
-            logger.info("网关与管理界面已启动: http://%s:%s/ui/",
-                        config.host, config.port)
-            return gateway, runners, admin_site, admin_site
-
-        # 先启动管理端，确保模仿端口被占用时仍可观察与配置。
-        admin_runner = web.AppRunner(create_admin_app(gateway))
-        await admin_runner.setup()
-        runners.append(admin_runner)
-        admin_site = web.TCPSite(admin_runner, config.host, admin_port)
-        await admin_site.start()
-        logger.info("管理界面已启动: http://%s:%s/ui/",
-                    config.host, admin_port)
-
-        mimic_runner = web.AppRunner(create_mimic_app(gateway))
-        await mimic_runner.setup()
-        runners.append(mimic_runner)
-        try:
-            mimic_site = web.TCPSite(mimic_runner, config.host, config.port)
-            await mimic_site.start()
-        except OSError as exc:
-            gateway.mimic_listening = False
-            gateway.mimic_error = str(exc)
-            logger.error(
-                "模仿端口 %s:%s 绑定失败: %s；管理界面仍可用: http://%s:%s/ui/",
-                config.host, config.port, exc, config.host, admin_port,
-            )
-            return gateway, runners, admin_site, None
-        gateway.mimic_listening = True
-        logger.info("网关已启动: http://%s:%s (mimic=%s)",
-                    config.host, config.port, config.mimic)
-        return gateway, runners, admin_site, mimic_site
+        await runtime.start()
     except Exception:
+        await runtime.close()
         await gateway.close(None)
-        for runner in runners:
-            await runner.cleanup()
         raise
+    return gateway, runtime.runners, runtime.admin_site, runtime.mimic_site
 
 
 async def _serve(config, db_path: str | None, admin_port: int) -> None:
-    gateway, runners, _admin_site, _mimic_site = await _start_sites(
+    gateway, _runners, _admin_site, _mimic_site = await _start_sites(
         config, db_path, admin_port)
     try:
         await asyncio.Event().wait()
     finally:
+        if gateway.runtime is not None:
+            await gateway.runtime.close()
         await gateway.close(None)
-        for runner in runners:
-            await runner.cleanup()
 
 
 def main() -> None:

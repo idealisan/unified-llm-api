@@ -47,6 +47,8 @@
 - Ollama 与 LM Studio 的原生端点**始终注册**，不依赖当前 `mimic`，因此任意模式的客户端都能直接接入。
 - `mimic` 只影响默认端口、模型卡 owner 与健康检查信息；上游地址、鉴权、消息转换仍由 `provider` 适配器决定。
 - 默认端口只在没有显式指定 `port` 时生效；已有配置行里写死的端口不会被自动改写。在 Web UI 切换「模仿的服务」会自动把端口填成对应默认值。
+- 运行时切换模仿对象或模仿端口不需要重启：网关先预绑定新端口，再持久化配置并热重载画像/上游，最后关闭旧监听。若新端口被占用或任一步失败，会清理新监听并恢复原端口、原画像和数据库配置；管理端监听不受影响。
+- 当 `admin_port == port` 时管理端与模仿端合并监听；切到不同模仿端口后，原端口只保留管理接口，新端口提供模仿接口；切回管理端口会重新合并。
 
 Ollama 原生端点按官方协议返回：`/api/tags` 给出 `models` 列表，并按上游声明附带 `capabilities`；`/api/chat` 支持流式 NDJSON 与非流式 JSON（含 `thinking`、`tool_calls`、`done` / `done_reason`、token 统计），请求中的 `messages[].images` 会转为 OpenAI 图片内容片段，`think` 的布尔开关或模型自定义级别会分别转换/透传。LM Studio 的 `/api/v1/models` 按官方 `models[]` 结构返回顶层 `max_context_length`、`format` 与 `capabilities`（含 `vision`、`trained_for_tool_use`、`reasoning.allowed_options/default`）。
 
@@ -142,9 +144,9 @@ python -m unify_llm_api
 
 运行日志同时输出到终端和 `logs/gateway.log`，单文件超过 5 MB 自动轮转（保留 3 个备份）。日志只记录 ID、时间、错误码等元数据，不记录令牌或消息正文。
 
-默认模仿 vLLM，监听 `127.0.0.1:8000`。启动后打开 **http://127.0.0.1:8000/ui/** 即可用网页管理配置，无需手写 `config.json`。
+默认模仿 vLLM，监听 `127.0.0.1:8000`；管理界面独立监听 **http://127.0.0.1:2766/ui/**。打开管理页即可配置，无需手写 `config.json`。
 
-用 `--mimic` 或管理界面的「模仿的服务」下拉框切换目标：vLLM(8000) / Ollama(11434) / LM Studio(1234)。端口也可单独用 `--port` 覆盖。
+用 `--mimic` 或管理界面的「模仿的服务」下拉框切换目标：vLLM(8000) / Ollama(11434) / LM Studio(1234)。端口也可单独用 `--port` 覆盖；在管理页保存或激活配置后，模仿监听会自动切换到新端口，无需重启，目标端口被占用时整次操作回滚。
 
 ## 配置
 
@@ -185,8 +187,8 @@ configs
 - `base_url` / `chat_path` / `models_path`：通用模式下手动指定上游地址与接口路径。
 - `timeout`：上游请求超时（秒）。
 - `max_context_tokens`：可选的上下文窗口上限（正整数，`null` 表示不限制）。设置后，模型列表里的 `max_model_len`、`metadata.max_input_tokens` 与 `context_lengths` 都不会超过该值；Ollama / LM Studio 原生列表同步受限。用于主动缩小窗口、降低资源占用与费用。
-- `host` / `port`：模仿接口监听地址，默认 `8000`（由 mimic 决定）。
-- `admin_port`：管理界面独立监听端口，默认 `2766`，与 `port` 无关；模仿端口被占用时管理界面仍可用。
+- `host` / `port`：模仿接口监听地址，默认 `8000`（由 mimic 决定）。保存后自动切换监听；端口被占用时整次保存回滚。由于 `host` 也用于管理端，修改 `host` 后管理端仍需重启才会迁移到新地址。
+- `admin_port`：管理界面独立监听端口，默认 `2766`，与 `port` 无关；模仿端口被占用时管理界面仍可用。修改 `admin_port` 需要重启网关。
 
 ### 限制上下文窗口
 
@@ -218,7 +220,7 @@ python -m unify_llm_api --host 0.0.0.0 --port 8000 --admin-port 2766 --db provid
 - 「测试上游连接」「查看当前模型」都放在列表 tab，针对当前激活的配置。模型列表可点「名称」或「价格 / 费率」表头排序，再点一次切换升降序。
 - provider 选 `workbuddy` 时，表单自动隐藏上游 URL、对话/模型路径与自定义请求头：这些由内置预设固定，`X-Domain` 由适配器按域名生成、Authorization 由账号授权生成，保存时按预设覆盖。只保留代理、环境变量代理开关、最大上下文 Token、模仿服务以及网关自身的 timeout/host/port。国际站按授权账号的 region 自动切换到 `www.workbuddy.ai`。
 - 表单可编辑模仿的服务、提供商预设、上游地址、接口路径、最大上下文 Token、自定义请求头、HTTP 代理等。切换「模仿的服务」会自动填入对应默认端口。
-- 新增的配置默认未激活，需在列表里点「激活」后才用于实际请求；编辑未激活的配置只更新该行，不会切换当前激活项、也不会热重载。编辑当前激活的配置会立即生效；修改 `host` / `port` 仍需重启网关。
+- 新增的配置默认未激活，需在列表里点「激活」后才用于实际请求；编辑未激活的配置只更新该行，不会切换当前激活项、也不会热重载。编辑或激活当前配置会立即生效，并自动切换模仿端口；目标端口被占用时保存/激活失败，原配置、原画像和原监听保持不变。修改管理端 `host` / `admin_port` 仍需重启网关。
 - 敏感请求头（token / api-key 等，Authorization 除外）读取时显示为 `********`，不修改就保留原值。Authorization 仅个人/内部使用、后台由本人查看，按原样显示。
 
 管理 API：
@@ -228,13 +230,13 @@ python -m unify_llm_api --host 0.0.0.0 --port 8000 --admin-port 2766 --db provid
 | `GET /ui/`、`GET /ui` | 管理页面 |
 | `GET /api/config` | 读取当前配置（敏感字段已脱敏，Authorization 除外） |
 | `GET /api/usage` | 读取 token 用量统计（总体 / 自然日 / 自然月 × 项目 / provider / model） |
-| `POST /api/config` | 只更新当前 provider 所在行，并热重载上游连接 |
+| `POST /api/config` | 只更新当前 provider 所在行，热重载上游并按需切换模仿监听；失败回滚 |
 | `POST /api/test` | 测试给定配置能否连通上游（空 body 表示用当前配置） |
 | `POST /api/providers` | 新增一条 provider 配置（新行） |
 | `GET /api/providers/{id}` | 读取指定配置行（脱敏），用于编辑表单回填 |
-| `POST /api/providers/{id}` | 更新指定配置行；仅编辑激活行时热重载 |
-| `POST /api/providers/{id}/activate` | 激活指定配置并热重载 |
-| `DELETE /api/providers/{id}` | 删除指定配置（删激活行会自动切换到另一条；至少保留一条） |
+| `POST /api/providers/{id}` | 更新指定配置行；仅编辑激活行时热重载并按需切换监听；失败回滚 |
+| `POST /api/providers/{id}/activate` | 激活指定配置，热重载并按需切换监听；端口占用时保持原激活配置 |
+| `DELETE /api/providers/{id}` | 删除指定配置（删激活行会自动切换到另一条并切换监听；至少保留一条） |
 | `GET /api/workbuddy/accounts` | 列出已授权账号；可用 `?row_id=<配置行id>` 指定目标行（不带则用激活行） |
 | `POST /api/workbuddy/login` | 发起授权，body 可含 `region: cn/intl`、`row_id` |
 | `GET /api/workbuddy/login/{id}` | 轮询授权状态，可带 `?row_id=` |

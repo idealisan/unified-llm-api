@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from aiohttp import ClientSession, web
+from aiohttp import ClientConnectorError, ClientSession, web
 from aiohttp.test_utils import TestClient, TestServer
 
 from unify_llm_api.__main__ import _start_sites
@@ -497,6 +497,395 @@ class TestAdminPortSplit(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(resp.status, 404)
         finally:
             await client.close()
+
+
+class TestRuntimeListenerSwitch(unittest.IsolatedAsyncioTestCase):
+    """真实 socket 验证模仿端口动态切换、合并端口与失败回滚。"""
+
+    async def asyncSetUp(self) -> None:
+        tmp_root = Path(__file__).resolve().parent.parent / "TMP"
+        tmp_root.mkdir(exist_ok=True)
+        self.tmp = tempfile.TemporaryDirectory(dir=tmp_root,
+                                               ignore_cleanup_errors=True)
+        self.db_path = str(Path(self.tmp.name) / "providers.db")
+        self.gateway = None
+        self.blocker = None
+
+    async def asyncTearDown(self) -> None:
+        if self.gateway is not None:
+            if self.gateway.runtime is not None:
+                await self.gateway.runtime.close()
+            await self.gateway.close(None)
+        if self.blocker is not None:
+            self.blocker.close()
+        self.tmp.cleanup()
+
+    async def _start_gateway(self, mimic_port: int, admin_port: int,
+                             mimic: str = "vllm"):
+        config = Config(base_url="https://example.com", mimic=mimic,
+                        host="127.0.0.1", port=mimic_port,
+                        admin_port=admin_port)
+        store = ConfigStore(self.db_path)
+        store.initialize()
+        store.upsert({**config.to_dict(), "active": True})
+        self.gateway, self.runners, self.admin_site, self.mimic_site = \
+            await _start_sites(config, self.db_path, admin_port)
+        return config
+
+    def _block_port(self) -> int:
+        self.blocker = socket.socket()
+        self.blocker.bind(("127.0.0.1", 0))
+        self.blocker.listen(1)
+        return self.blocker.getsockname()[1]
+
+    @staticmethod
+    async def _request(method: str, url: str, payload=None):
+        async with ClientSession() as session:
+            async with session.request(method, url, json=payload) as resp:
+                raw = await resp.text()
+                try:
+                    data = json.loads(raw) if raw else None
+                except ValueError:
+                    data = None
+                return resp.status, data, raw
+
+    async def _reachable(self, url: str) -> bool:
+        try:
+            await self._request("GET", url)
+            return True
+        except (ClientConnectorError, OSError):
+            return False
+
+    def _payload(self, **changes) -> dict:
+        data = self.gateway.config.to_dict()
+        data.update(changes)
+        return data
+
+    async def test_switch_mimic_rebinds_port_without_restart(self) -> None:
+        vllm_port, ollama_port = _free_port(), _free_port()
+        lmstudio_port, admin_port = _free_port(), _free_port()
+        await self._start_gateway(vllm_port, admin_port)
+
+        status, data, _ = await self._request(
+            "POST", f"http://127.0.0.1:{admin_port}/api/config",
+            self._payload(mimic="ollama", port=ollama_port))
+        self.assertEqual(status, 200)
+        self.assertTrue(data["ok"])
+        self.assertFalse(data["restart_required"])
+        self.assertEqual(data["mimic_status"]["port"], ollama_port)
+        self.assertFalse(await self._reachable(
+            f"http://127.0.0.1:{vllm_port}/health"))
+        status, health, _ = await self._request(
+            "GET", f"http://127.0.0.1:{ollama_port}/health")
+        self.assertEqual(status, 200)
+        self.assertEqual(health["mimic"], "ollama")
+        status, _, _ = await self._request(
+            "GET", f"http://127.0.0.1:{admin_port}/ui/")
+        self.assertEqual(status, 200)
+
+        status, data, _ = await self._request(
+            "POST", f"http://127.0.0.1:{admin_port}/api/config",
+            self._payload(mimic="lmstudio", port=lmstudio_port))
+        self.assertEqual(status, 200)
+        self.assertTrue(data["ok"])
+        self.assertFalse(await self._reachable(
+            f"http://127.0.0.1:{ollama_port}/health"))
+        status, health, _ = await self._request(
+            "GET", f"http://127.0.0.1:{lmstudio_port}/health")
+        self.assertEqual(status, 200)
+        self.assertEqual(health["mimic"], "lmstudio")
+        status, _, _ = await self._request(
+            "GET", f"http://127.0.0.1:{admin_port}/ui/")
+        self.assertEqual(status, 200)
+
+    async def test_occupied_mimic_port_rolls_back_listener_profile_and_config(self) -> None:
+        old_port, admin_port = _free_port(), _free_port()
+        await self._start_gateway(old_port, admin_port)
+        before = self.gateway.config.to_dict()
+        before_rows = self.gateway.store.all()
+        blocked_port = self._block_port()
+
+        status, data, _ = await self._request(
+            "POST", f"http://127.0.0.1:{admin_port}/api/config",
+            self._payload(mimic="ollama", port=blocked_port))
+        self.assertEqual(status, 409)
+        self.assertEqual(data["error"]["code"], "mimic_port_unavailable")
+        self.assertEqual(self.gateway.config.to_dict(), before)
+        self.assertEqual(self.gateway.profile.name, "vllm")
+        self.assertEqual(self.gateway.store.all(), before_rows)
+        self.assertTrue(self.gateway.mimic_listening)
+        self.assertIsNone(self.gateway.mimic_error)
+        self.assertEqual(self.gateway.runtime.mimic_port, old_port)
+        status, health, _ = await self._request(
+            "GET", f"http://127.0.0.1:{old_port}/health")
+        self.assertEqual(status, 200)
+        self.assertEqual(health["mimic"], "vllm")
+        status, config, _ = await self._request(
+            "GET", f"http://127.0.0.1:{admin_port}/api/config")
+        self.assertEqual(status, 200)
+        self.assertEqual(config["mimic"], "vllm")
+        self.assertEqual(config["port"], old_port)
+        self.assertEqual(config["mimic_status"]["port"], old_port)
+        self.assertTrue(config["mimic_status"]["listening"])
+        self.assertIsNone(config["mimic_status"]["error"])
+
+    async def test_update_active_port_conflict_rolls_back_row_then_retries(self) -> None:
+        old_port, admin_port = _free_port(), _free_port()
+        await self._start_gateway(old_port, admin_port)
+        active_id = self.gateway.active_id
+        before_rows = self.gateway.store.all()
+        blocked_port = self._block_port()
+        payload = self._payload(mimic="ollama", port=blocked_port)
+
+        status, data, _ = await self._request(
+            "POST", f"http://127.0.0.1:{admin_port}/api/providers/{active_id}",
+            payload)
+        self.assertEqual(status, 409)
+        self.assertEqual(data["error"]["code"], "mimic_port_unavailable")
+        self.assertEqual(self.gateway.active_id, active_id)
+        self.assertEqual(self.gateway.config.mimic, "vllm")
+        self.assertEqual(self.gateway.config.port, old_port)
+        self.assertEqual(self.gateway.store.all(), before_rows)
+        self.assertTrue(self.gateway.mimic_listening)
+        self.assertIsNone(self.gateway.mimic_error)
+        self.assertEqual(self.gateway.runtime.mimic_port, old_port)
+        self.assertTrue(await self._reachable(
+            f"http://127.0.0.1:{old_port}/health"))
+
+        self.blocker.close()
+        self.blocker = None
+        status, data, _ = await self._request(
+            "POST", f"http://127.0.0.1:{admin_port}/api/providers/{active_id}",
+            payload)
+        self.assertEqual(status, 200)
+        self.assertTrue(data["ok"])
+        self.assertTrue(data["active"])
+        self.assertFalse(data["restart_required"])
+        self.assertEqual(data["mimic_status"]["port"], blocked_port)
+        self.assertEqual(self.gateway.active_id, active_id)
+        self.assertEqual(self.gateway.config.mimic, "ollama")
+        self.assertFalse(await self._reachable(
+            f"http://127.0.0.1:{old_port}/health"))
+        status, health, _ = await self._request(
+            "GET", f"http://127.0.0.1:{blocked_port}/health")
+        self.assertEqual(status, 200)
+        self.assertEqual(health["mimic"], "ollama")
+        status, _, _ = await self._request(
+            "GET", f"http://127.0.0.1:{admin_port}/ui/")
+        self.assertEqual(status, 200)
+
+    async def test_delete_active_port_conflict_restores_row_then_retries(self) -> None:
+        old_port, admin_port = _free_port(), _free_port()
+        await self._start_gateway(old_port, admin_port)
+        active_id = self.gateway.active_id
+        blocked_port = self._block_port()
+        status, data, _ = await self._request(
+            "POST", f"http://127.0.0.1:{admin_port}/api/providers", {
+                "base_url": "https://example.com",
+                "mimic": "ollama",
+                "host": "127.0.0.1",
+                "port": blocked_port,
+            })
+        self.assertEqual(status, 200)
+        takeover_id = next(item["id"] for item in data["saved"]
+                           if not item["active"])
+        before_rows = self.gateway.store.all()
+
+        status, data, _ = await self._request(
+            "DELETE", f"http://127.0.0.1:{admin_port}/api/providers/{active_id}")
+        self.assertEqual(status, 409)
+        self.assertEqual(data["error"]["code"], "mimic_port_unavailable")
+        self.assertEqual(self.gateway.active_id, active_id)
+        self.assertEqual(self.gateway.config.mimic, "vllm")
+        self.assertEqual(self.gateway.config.port, old_port)
+        self.assertEqual(self.gateway.store.all(), before_rows)
+        self.assertTrue(self.gateway.mimic_listening)
+        self.assertIsNone(self.gateway.mimic_error)
+        self.assertEqual(self.gateway.runtime.mimic_port, old_port)
+        status, health, _ = await self._request(
+            "GET", f"http://127.0.0.1:{old_port}/health")
+        self.assertEqual(status, 200)
+        self.assertEqual(health["mimic"], "vllm")
+        status, _, _ = await self._request(
+            "GET", f"http://127.0.0.1:{admin_port}/ui/")
+        self.assertEqual(status, 200)
+
+        self.blocker.close()
+        self.blocker = None
+        status, data, _ = await self._request(
+            "DELETE", f"http://127.0.0.1:{admin_port}/api/providers/{active_id}")
+        self.assertEqual(status, 200)
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["takeover_id"], takeover_id)
+        self.assertEqual(self.gateway.active_id, takeover_id)
+        self.assertEqual(data["mimic_status"]["port"], blocked_port)
+        self.assertFalse(await self._reachable(
+            f"http://127.0.0.1:{old_port}/health"))
+        status, health, _ = await self._request(
+            "GET", f"http://127.0.0.1:{blocked_port}/health")
+        self.assertEqual(status, 200)
+        self.assertEqual(health["mimic"], "ollama")
+        self.assertEqual([row["id"] for row in self.gateway.store.all()],
+                         [takeover_id])
+        status, _, _ = await self._request(
+            "GET", f"http://127.0.0.1:{admin_port}/ui/")
+        self.assertEqual(status, 200)
+
+    async def test_activate_port_conflict_rolls_back_then_retries(self) -> None:
+        old_port, admin_port = _free_port(), _free_port()
+        await self._start_gateway(old_port, admin_port)
+        active_id = self.gateway.active_id
+        blocked_port = self._block_port()
+        status, data, _ = await self._request(
+            "POST", f"http://127.0.0.1:{admin_port}/api/providers", {
+                "base_url": "https://example.com",
+                "mimic": "ollama",
+                "host": "127.0.0.1",
+                "port": blocked_port,
+            })
+        self.assertEqual(status, 200)
+        new_id = next(item["id"] for item in data["saved"] if not item["active"])
+
+        status, data, _ = await self._request(
+            "POST", f"http://127.0.0.1:{admin_port}/api/providers/{new_id}/activate")
+        self.assertEqual(status, 409)
+        self.assertEqual(data["error"]["code"], "mimic_port_unavailable")
+        self.assertEqual(self.gateway.active_id, active_id)
+        self.assertEqual(self.gateway.config.mimic, "vllm")
+        self.assertEqual(self.gateway.config.port, old_port)
+        rows = {row["id"]: row["config"] for row in self.gateway.store.all()}
+        self.assertTrue(rows[active_id]["active"])
+        self.assertFalse(rows[new_id]["active"])
+        self.assertTrue(await self._reachable(
+            f"http://127.0.0.1:{old_port}/health"))
+
+        self.blocker.close()
+        self.blocker = None
+        status, data, _ = await self._request(
+            "POST", f"http://127.0.0.1:{admin_port}/api/providers/{new_id}/activate")
+        self.assertEqual(status, 200)
+        self.assertTrue(data["ok"])
+        self.assertFalse(data["restart_required"])
+        self.assertEqual(data["mimic_status"]["port"], blocked_port)
+        self.assertFalse(await self._reachable(
+            f"http://127.0.0.1:{old_port}/health"))
+        status, health, _ = await self._request(
+            "GET", f"http://127.0.0.1:{blocked_port}/health")
+        self.assertEqual(status, 200)
+        self.assertEqual(health["mimic"], "ollama")
+        status, _, _ = await self._request(
+            "GET", f"http://127.0.0.1:{admin_port}/ui/")
+        self.assertEqual(status, 200)
+
+    async def test_delete_active_switches_to_takeover_port(self) -> None:
+        vllm_port, ollama_port = _free_port(), _free_port()
+        admin_port = _free_port()
+        await self._start_gateway(vllm_port, admin_port)
+        status, data, _ = await self._request(
+            "POST", f"http://127.0.0.1:{admin_port}/api/providers", {
+                "base_url": "https://example.com",
+                "mimic": "ollama",
+                "host": "127.0.0.1",
+                "port": ollama_port,
+            })
+        self.assertEqual(status, 200)
+        new_id = next(item["id"] for item in data["saved"] if not item["active"])
+        status, _, _ = await self._request(
+            "POST", f"http://127.0.0.1:{admin_port}/api/providers/{new_id}/activate")
+        self.assertEqual(status, 200)
+        self.assertFalse(await self._reachable(
+            f"http://127.0.0.1:{vllm_port}/health"))
+
+        status, data, _ = await self._request(
+            "DELETE", f"http://127.0.0.1:{admin_port}/api/providers/{new_id}")
+        self.assertEqual(status, 200)
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["takeover_id"], self.gateway.active_id)
+        self.assertEqual(data["mimic_status"]["port"], vllm_port)
+        self.assertFalse(await self._reachable(
+            f"http://127.0.0.1:{ollama_port}/health"))
+        status, health, _ = await self._request(
+            "GET", f"http://127.0.0.1:{vllm_port}/health")
+        self.assertEqual(status, 200)
+        self.assertEqual(health["mimic"], "vllm")
+        status, _, _ = await self._request(
+            "GET", f"http://127.0.0.1:{admin_port}/ui/")
+        self.assertEqual(status, 200)
+
+    async def test_combined_listener_splits_and_recombines(self) -> None:
+        combined_port, ollama_port = _free_port(), _free_port()
+        await self._start_gateway(combined_port, combined_port)
+        self.assertIs(self.admin_site, self.mimic_site)
+        status, health, _ = await self._request(
+            "GET", f"http://127.0.0.1:{combined_port}/health")
+        self.assertEqual(status, 200)
+        self.assertEqual(health["mimic"], "vllm")
+
+        status, data, _ = await self._request(
+            "POST", f"http://127.0.0.1:{combined_port}/api/config",
+            self._payload(mimic="ollama", port=ollama_port))
+        self.assertEqual(status, 200)
+        self.assertTrue(data["ok"])
+        self.assertFalse(data["restart_required"])
+        status, _, _ = await self._request(
+            "GET", f"http://127.0.0.1:{combined_port}/ui/")
+        self.assertEqual(status, 200)
+        status, _, _ = await self._request(
+            "GET", f"http://127.0.0.1:{combined_port}/api/config")
+        self.assertEqual(status, 200)
+        status, _, _ = await self._request(
+            "GET", f"http://127.0.0.1:{combined_port}/health")
+        self.assertEqual(status, 404)
+        status, health, _ = await self._request(
+            "GET", f"http://127.0.0.1:{ollama_port}/health")
+        self.assertEqual(status, 200)
+        self.assertEqual(health["mimic"], "ollama")
+        status, _, _ = await self._request(
+            "GET", f"http://127.0.0.1:{ollama_port}/ui/")
+        self.assertEqual(status, 404)
+
+        status, data, _ = await self._request(
+            "POST", f"http://127.0.0.1:{combined_port}/api/config",
+            self._payload(mimic="vllm", port=combined_port))
+        self.assertEqual(status, 200)
+        self.assertTrue(data["ok"])
+        self.assertFalse(data["restart_required"])
+        self.assertFalse(await self._reachable(
+            f"http://127.0.0.1:{ollama_port}/health"))
+        status, health, _ = await self._request(
+            "GET", f"http://127.0.0.1:{combined_port}/health")
+        self.assertEqual(status, 200)
+        self.assertEqual(health["mimic"], "vllm")
+        status, _, _ = await self._request(
+            "GET", f"http://127.0.0.1:{combined_port}/ui/")
+        self.assertEqual(status, 200)
+
+    async def test_recovers_when_initial_mimic_port_is_occupied(self) -> None:
+        blocked_port, admin_port = self._block_port(), _free_port()
+        await self._start_gateway(blocked_port, admin_port)
+        self.assertIsNone(self.mimic_site)
+        self.assertFalse(self.gateway.mimic_listening)
+        status, config, _ = await self._request(
+            "GET", f"http://127.0.0.1:{admin_port}/api/config")
+        self.assertEqual(status, 200)
+        self.assertFalse(config["mimic_status"]["listening"])
+        self.assertEqual(config["mimic_status"]["port"], blocked_port)
+
+        new_port = _free_port()
+        status, data, _ = await self._request(
+            "POST", f"http://127.0.0.1:{admin_port}/api/config",
+            self._payload(mimic="ollama", port=new_port))
+        self.assertEqual(status, 200)
+        self.assertTrue(data["ok"])
+        self.assertTrue(data["mimic_status"]["listening"])
+        self.assertEqual(data["mimic_status"]["port"], new_port)
+        status, health, _ = await self._request(
+            "GET", f"http://127.0.0.1:{new_port}/health")
+        self.assertEqual(status, 200)
+        self.assertEqual(health["mimic"], "ollama")
+        status, _, _ = await self._request(
+            "GET", f"http://127.0.0.1:{admin_port}/ui/")
+        self.assertEqual(status, 200)
 
 
 if __name__ == "__main__":

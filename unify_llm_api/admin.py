@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 from pathlib import Path
@@ -17,6 +18,89 @@ from .upstream import Upstream
 logger = logging.getLogger("unify_llm_api.admin")
 
 FAVICON_PATH = Path(__file__).with_name("favicon.svg")
+
+
+def _mimic_status(gateway) -> dict:
+    """返回运行时真实模仿监听地址；未启动独立监听器时回退到配置值。"""
+    host = (gateway.runtime_mimic_host if gateway.runtime_mimic_host is not None
+            else gateway.config.host)
+    port = (gateway.runtime_mimic_port if gateway.runtime_mimic_port is not None
+            else gateway.config.port)
+    return {
+        "host": host,
+        "port": port,
+        "listening": gateway.mimic_listening,
+        "error": gateway.mimic_error,
+    }
+
+
+def _restart_required(gateway, config: Config, old: Config) -> bool:
+    """只有管理端监听地址/端口变化需要重启；模仿端口由运行时切换。"""
+    runtime = getattr(gateway, "runtime", None)
+    if runtime is not None:
+        return (config.host, config.admin_port) != (runtime.admin_host,
+                                                    runtime.admin_port)
+    return (config.host, config.port, config.admin_port) != (
+        old.host, old.port, old.admin_port)
+
+
+def _snapshot_rows(gateway) -> list[tuple[int, dict]]:
+    if gateway.store is None:
+        return []
+    return [(row["id"], copy.deepcopy(row["config"])) for row in gateway.store.all()]
+
+
+def _restore_rows(gateway, snapshot: list[tuple[int, dict]]) -> None:
+    if gateway.store is None:
+        return
+    snapshot_ids = {row_id for row_id, _data in snapshot}
+    for row in gateway.store.all():
+        if row["id"] not in snapshot_ids:
+            gateway.store.delete(row["id"])
+    for row_id, data in snapshot:
+        gateway.store.restore(row_id, data)
+
+
+async def _apply_config_change_locked(gateway, config: Config, persist) -> None:
+    """调用方已持有 config_lock；执行预绑定、持久化、热重载与提交/回滚。"""
+    old_config = gateway.config
+    old_active_id = gateway.active_id
+    snapshot = _snapshot_rows(gateway)
+    runtime = getattr(gateway, "runtime", None)
+    txn = None
+    mutation_started = False
+    try:
+        if runtime is not None:
+            txn = await runtime.prepare(config)
+        mutation_started = True
+        persist()
+        await gateway.reload(config)
+        if txn is not None:
+            await txn.commit()
+    except Exception as exc:
+        if txn is not None:
+            await txn.rollback()
+        if mutation_started:
+            try:
+                _restore_rows(gateway, snapshot)
+            except Exception:
+                logger.exception("回滚配置数据库失败")
+        gateway.active_id = old_active_id
+        if gateway.config is not old_config:
+            try:
+                await gateway.reload(old_config)
+            except Exception:
+                logger.exception("恢复旧上游配置失败")
+        if isinstance(exc, GatewayError):
+            raise
+        raise GatewayError(500, f"应用配置失败: {exc}",
+                           "config_apply_failed") from exc
+
+
+async def _apply_config_change(gateway, config: Config, persist) -> None:
+    """串行化配置变更，避免并发保存/删除与回滚互相覆盖。"""
+    async with gateway.config_lock:
+        await _apply_config_change_locked(gateway, config, persist)
 
 PAGE = r"""<!DOCTYPE html>
 <html lang="zh-CN">
@@ -184,7 +268,7 @@ PAGE = r"""<!DOCTYPE html>
         <div>
           <label for="host">监听地址</label>
           <input id="host" type="text">
-          <div class="hint">修改 host/port 需重启网关。</div>
+          <div class="hint">模仿端口保存后自动切换；修改 host 或管理端口需重启网关。</div>
         </div>
         <div>
           <label for="port">监听端口</label>
@@ -458,8 +542,12 @@ function renderSaved(saved) {
 async function activateProvider(id) {
   const r = await fetch('/api/providers/' + id + '/activate', {method:'POST'});
   const d = await r.json();
-  if (d.ok) { msg('已切换配置', 'ok'); await load(); await loadModels(); }
-  else msg('切换失败: ' + (d.error && d.error.message || ''), 'err');
+  if (d.ok) {
+    await load(); await loadModels();
+    const ms = d.mimic_status || {};
+    msg('已切换配置' + (ms.listening ? '，模仿接口 http://' + ms.host + ':' + ms.port : '') +
+        (d.restart_required ? '；管理监听地址/端口变更需重启网关' : ''), 'ok');
+  } else msg('切换失败: ' + (d.error && d.error.message || ''), 'err');
 }
 async function deleteProvider(id, isActive) {
   const tip = isActive ? '删除当前激活的配置？会自动切换到剩下的一条。' : '确认删除这条配置？';
@@ -467,9 +555,12 @@ async function deleteProvider(id, isActive) {
   const r = await fetch('/api/providers/' + id, {method:'DELETE'});
   const d = await r.json();
   if (d.ok) {
-    msg(d.takeover_id ? ('已删除，已自动切换到 #' + d.takeover_id) : '已删除', 'ok');
     if (editId === id) { formMode = 'add'; editId = null; showTab('list'); }
     await load();
+    const ms = d.mimic_status || {};
+    msg((d.takeover_id ? ('已删除，已自动切换到 #' + d.takeover_id) : '已删除') +
+        (d.takeover_id && ms.listening ? '，模仿接口 http://' + ms.host + ':' + ms.port : '') +
+        (d.restart_required ? '；管理监听地址/端口变更需重启网关' : ''), 'ok');
   } else msg('删除失败: ' + (d.error && d.error.message || ''), 'err');
 }
 function collect() {
@@ -539,9 +630,14 @@ async function save() {
       renderSaved(d.saved || []);
       await load();
       showTab('list');
-      if (formMode === 'add') msg('已新增配置，未激活；点列表中的「激活」后生效', 'ok');
-      else msg('已保存修改' + (d.active ? '（当前激活配置已热重载）' : '') +
-               (d.restart_required ? '；host/port 变更需重启网关' : ''), 'ok');
+      if (formMode === 'add') {
+        msg('已新增配置，未激活；点列表中的「激活」后生效', 'ok');
+      } else {
+        const ms = d.mimic_status || {};
+        msg('已保存修改' + (d.active ? '（当前激活配置已热重载）' : '') +
+            (d.active && ms.listening ? '；模仿接口 http://' + ms.host + ':' + ms.port : '') +
+            (d.restart_required ? '；管理监听地址/端口变更需重启网关' : ''), 'ok');
+      }
     } else msg('保存失败: ' + (d.error && d.error.message || '未知错误'), 'err');
   } catch (e) { msg('保存失败: ' + e, 'err'); }
 }
@@ -734,6 +830,9 @@ def _json(value: dict, status: int = 200) -> web.Response:
 def _restore_masks(body: dict, current: Config) -> dict:
     """界面提交的 ******** 表示保留原值。"""
     result = dict(body)
+    # 表单不编辑管理端口；缺省时沿用当前值，避免保存模仿配置时误改管理端。
+    if "admin_port" not in result:
+        result["admin_port"] = current.admin_port
     headers = dict(result.get("headers") or {})
     for key, value in headers.items():
         if value == MASK:
@@ -808,12 +907,7 @@ def register_admin(app: web.Application, gateway) -> None:
         data["config_path"] = str(gateway.store.path) if gateway.store else "config.json"
         data["active_id"] = gateway.active_id
         data["saved"] = _saved_list(gateway)
-        data["mimic_status"] = {
-            "host": gateway.config.host,
-            "port": gateway.config.port,
-            "listening": gateway.mimic_listening,
-            "error": gateway.mimic_error,
-        }
+        data["mimic_status"] = _mimic_status(gateway)
         return _json(data)
 
     async def get_usage(_req: web.Request) -> web.Response:
@@ -825,30 +919,36 @@ def register_admin(app: web.Application, gateway) -> None:
         except (ValueError, UnicodeError) as exc:
             raise GatewayError(400, "请求体不是合法 JSON", "invalid_json") from exc
         require(isinstance(body, dict), "请求体必须是 JSON 对象")
-        config = config_from_data(_restore_masks(body, gateway.config), apply_env=False)
-        old = gateway.config
-        if gateway.store is not None:
-            payload = config.to_dict()
-            # 表单不提交 workbuddy 等扩展字段，按原行补齐，避免抹掉已授权账号。
-            old_row = next(
-                (item["config"] for item in gateway.store.all()
-                 if item["id"] == gateway.active_id), {}
-            )
-            for key, value in old_row.items():
-                if key not in payload and key != "active":
-                    payload[key] = value
-            payload["active"] = True
-            gateway.active_id = gateway.store.upsert(payload, gateway.active_id)
-        await gateway.reload(config)
-        logger.info("保存配置 row_id=%s provider=%s name=%s mimic=%s",
-                    gateway.active_id, config.provider, config.name, config.mimic)
-        return _json({
-            "ok": True,
-            "config": config.to_dict(mask_secrets=True),
-            "saved": _saved_list(gateway),
-            "restart_required": (config.host, config.port, config.admin_port)
-                               != (old.host, old.port, old.admin_port),
-        })
+        async with gateway.config_lock:
+            config = config_from_data(_restore_masks(body, gateway.config),
+                                      apply_env=False)
+            old = gateway.config
+
+            def persist() -> None:
+                if gateway.store is None:
+                    return
+                payload = config.to_dict()
+                # 表单不提交 workbuddy 等扩展字段，按原行补齐，避免抹掉已授权账号。
+                old_row = next(
+                    (item["config"] for item in gateway.store.all()
+                     if item["id"] == gateway.active_id), {}
+                )
+                for key, value in old_row.items():
+                    if key not in payload and key != "active":
+                        payload[key] = value
+                payload["active"] = True
+                gateway.active_id = gateway.store.upsert(payload, gateway.active_id)
+
+            await _apply_config_change_locked(gateway, config, persist)
+            logger.info("保存配置 row_id=%s provider=%s name=%s mimic=%s",
+                        gateway.active_id, config.provider, config.name, config.mimic)
+            return _json({
+                "ok": True,
+                "config": config.to_dict(mask_secrets=True),
+                "saved": _saved_list(gateway),
+                "mimic_status": _mimic_status(gateway),
+                "restart_required": _restart_required(gateway, config, old),
+            })
 
     async def test_config(req: web.Request) -> web.Response:
         try:
@@ -878,12 +978,15 @@ def register_admin(app: web.Application, gateway) -> None:
             body = await req.json()
         except (ValueError, UnicodeError) as exc:
             raise GatewayError(400, "请求体不是合法 JSON", "invalid_json") from exc
-        config = config_from_data(_restore_masks(body, gateway.config), apply_env=False)
-        payload = config.to_dict()
-        payload["active"] = False
-        new_id = gateway.store.upsert(payload)
-        logger.info("新增配置 row_id=%s provider=%s name=%s", new_id, config.provider, config.name)
-        return _json({"ok": True, "saved": _saved_list(gateway)})
+        async with gateway.config_lock:
+            config = config_from_data(_restore_masks(body, gateway.config),
+                                      apply_env=False)
+            payload = config.to_dict()
+            payload["active"] = False
+            new_id = gateway.store.upsert(payload)
+            logger.info("新增配置 row_id=%s provider=%s name=%s",
+                        new_id, config.provider, config.name)
+            return _json({"ok": True, "saved": _saved_list(gateway)})
 
     async def get_provider(req: web.Request) -> web.Response:
         try:
@@ -901,39 +1004,44 @@ def register_admin(app: web.Application, gateway) -> None:
             row_id = int(req.match_info["id"])
         except ValueError as exc:
             raise GatewayError(400, "配置 id 无效", "invalid_id") from exc
-        row = _provider_row(gateway, row_id)
         try:
             body = await req.json()
         except (ValueError, UnicodeError) as exc:
             raise GatewayError(400, "请求体不是合法 JSON", "invalid_json") from exc
         require(isinstance(body, dict), "请求体必须是 JSON 对象")
-        # 脱敏值必须按被编辑行还原，否则会把激活行的密钥写进目标行。
-        current = config_from_data(row["config"], apply_env=False)
-        config = config_from_data(_restore_masks(body, current), apply_env=False)
-        payload = config.to_dict()
-        for key, value in row["config"].items():
-            if key not in payload and key != "active":
-                payload[key] = value
-        was_active = bool(row["config"].get("active"))
-        restart_required = False
-        if was_active and row_id == gateway.active_id:
-            old = gateway.config
-            payload["active"] = True
-            gateway.active_id = gateway.store.upsert(payload, row_id)
-            await gateway.reload(config)
-            restart_required = (config.host, config.port, config.admin_port) != (
-                old.host, old.port, old.admin_port)
-        else:
-            # 非激活行只落库，不热重载也不改激活指针。
-            payload["active"] = was_active
-            gateway.store.upsert(payload, row_id)
-        logger.info("编辑配置 row_id=%s provider=%s active=%s", row_id, config.provider, was_active)
-        return _json({
-            "ok": True,
-            "saved": _saved_list(gateway),
-            "active": was_active,
-            "restart_required": restart_required,
-        })
+        async with gateway.config_lock:
+            row = _provider_row(gateway, row_id)
+            # 脱敏值必须按被编辑行还原，否则会把激活行的密钥写进目标行。
+            current = config_from_data(row["config"], apply_env=False)
+            config = config_from_data(_restore_masks(body, current), apply_env=False)
+            payload = config.to_dict()
+            for key, value in row["config"].items():
+                if key not in payload and key != "active":
+                    payload[key] = value
+            was_active = bool(row["config"].get("active"))
+            restart_required = False
+            if was_active and row_id == gateway.active_id:
+                old = gateway.config
+
+                def persist() -> None:
+                    payload["active"] = True
+                    gateway.active_id = gateway.store.upsert(payload, row_id)
+
+                await _apply_config_change_locked(gateway, config, persist)
+                restart_required = _restart_required(gateway, config, old)
+            else:
+                # 非激活行只落库，不热重载也不改激活指针。
+                payload["active"] = was_active
+                gateway.store.upsert(payload, row_id)
+            logger.info("编辑配置 row_id=%s provider=%s active=%s",
+                        row_id, config.provider, was_active)
+            return _json({
+                "ok": True,
+                "saved": _saved_list(gateway),
+                "active": was_active,
+                "mimic_status": _mimic_status(gateway),
+                "restart_required": restart_required,
+            })
 
     async def activate_provider(req: web.Request) -> web.Response:
         require(gateway.store is not None, "未启用数据库存储", 500, "store_unavailable")
@@ -941,16 +1049,26 @@ def register_admin(app: web.Application, gateway) -> None:
             row_id = int(req.match_info["id"])
         except ValueError as exc:
             raise GatewayError(400, "配置 id 无效", "invalid_id") from exc
-        rows = gateway.store.all()
-        row = next((item for item in rows if item["id"] == row_id), None)
-        require(row is not None, "配置行不存在", 404, "config_not_found")
-        gateway.store.set_active(row_id)
-        config = config_from_data(row["config"], apply_env=False)
-        gateway.active_id = row_id
-        await gateway.reload(config)
-        logger.info("激活配置 row_id=%s provider=%s", row_id, config.provider)
-        return _json({"ok": True, "config": config.to_dict(mask_secrets=True),
-                      "saved": _saved_list(gateway)})
+        async with gateway.config_lock:
+            rows = gateway.store.all()
+            row = next((item for item in rows if item["id"] == row_id), None)
+            require(row is not None, "配置行不存在", 404, "config_not_found")
+            old = gateway.config
+            config = config_from_data(row["config"], apply_env=False)
+
+            def persist() -> None:
+                gateway.store.set_active(row_id)
+                gateway.active_id = row_id
+
+            await _apply_config_change_locked(gateway, config, persist)
+            logger.info("激活配置 row_id=%s provider=%s", row_id, config.provider)
+            return _json({
+                "ok": True,
+                "config": config.to_dict(mask_secrets=True),
+                "saved": _saved_list(gateway),
+                "mimic_status": _mimic_status(gateway),
+                "restart_required": _restart_required(gateway, config, old),
+            })
 
     async def delete_provider(req: web.Request) -> web.Response:
         require(gateway.store is not None, "未启用数据库存储", 500, "store_unavailable")
@@ -958,25 +1076,39 @@ def register_admin(app: web.Application, gateway) -> None:
             row_id = int(req.match_info["id"])
         except ValueError as exc:
             raise GatewayError(400, "配置 id 无效", "invalid_id") from exc
-        rows = gateway.store.all()
-        require(any(item["id"] == row_id for item in rows), "配置行不存在", 404, "config_not_found")
-        require(len(rows) > 1, "至少保留一条配置")
-        was_active = row_id == gateway.active_id
-        gateway.store.delete(row_id)
-        takeover_id = None
-        if was_active:
-            # 删掉激活行后自动接管到剩下的一条，并热重载新配置。
-            takeover = next((item for item in gateway.store.all()), None)
-            require(takeover is not None, "至少保留一条配置", 500, "invalid_state")
-            takeover_id = takeover["id"]
-            gateway.store.set_active(takeover_id)
-            config = config_from_data(takeover["config"], apply_env=False)
-            gateway.active_id = takeover_id
-            await gateway.reload(config)
-        logger.info("删除配置 row_id=%s takeover_id=%s active_id=%s",
-                    row_id, takeover_id, gateway.active_id)
-        return _json({"ok": True, "saved": _saved_list(gateway),
-                      "active_id": gateway.active_id, "takeover_id": takeover_id})
+        async with gateway.config_lock:
+            rows = gateway.store.all()
+            require(any(item["id"] == row_id for item in rows),
+                    "配置行不存在", 404, "config_not_found")
+            require(len(rows) > 1, "至少保留一条配置")
+            was_active = row_id == gateway.active_id
+            takeover_id = None
+            old = gateway.config
+            if was_active:
+                # 删掉激活行后自动接管到剩下的一条；先预绑定接管配置的端口。
+                takeover = next((item for item in rows if item["id"] != row_id), None)
+                require(takeover is not None, "至少保留一条配置", 500, "invalid_state")
+                takeover_id = takeover["id"]
+                config = config_from_data(takeover["config"], apply_env=False)
+
+                def persist() -> None:
+                    gateway.store.delete(row_id)
+                    gateway.store.set_active(takeover_id)
+                    gateway.active_id = takeover_id
+
+                await _apply_config_change_locked(gateway, config, persist)
+            else:
+                gateway.store.delete(row_id)
+            logger.info("删除配置 row_id=%s takeover_id=%s active_id=%s",
+                        row_id, takeover_id, gateway.active_id)
+            return _json({
+                "ok": True,
+                "saved": _saved_list(gateway),
+                "active_id": gateway.active_id,
+                "takeover_id": takeover_id,
+                "mimic_status": _mimic_status(gateway),
+                "restart_required": _restart_required(gateway, gateway.config, old),
+            })
 
     def workbuddy_auth(req: web.Request):
         """按请求的 row_id 取授权实例；未指定时回退到当前激活行。"""

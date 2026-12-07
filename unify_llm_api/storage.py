@@ -74,6 +74,16 @@ class ConfigStore:
             require(cursor.rowcount == 1, "配置行不存在", 404, "config_not_found")
             return row_id
 
+    def restore(self, row_id: int, data: dict) -> None:
+        """按原 id 恢复一行，供配置热切换失败时回滚。"""
+        payload = json.dumps(data, ensure_ascii=False)
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT INTO configs (id, data) VALUES (?, ?) "
+                "ON CONFLICT(id) DO UPDATE SET data=excluded.data",
+                (row_id, payload),
+            )
+
     def set_active(self, row_id: int) -> None:
         for row in self.all():
             data = dict(row["config"])
