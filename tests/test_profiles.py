@@ -132,6 +132,42 @@ class TestProfiles(unittest.TestCase):
         self.assertEqual(result["temperature"], 0.5)
         self.assertEqual(result["max_tokens"], 128)
 
+    def test_ollama_images_are_converted_to_openai_content(self) -> None:
+        png = ("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk"
+               "+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+        result = ollama_to_openai({
+            "model": "m1",
+            "messages": [{
+                "role": "user",
+                "content": "描述图片",
+                "images": [png],
+            }],
+        })
+        content = result["messages"][0]["content"]
+        self.assertEqual(content[0], {"type": "text", "text": "描述图片"})
+        self.assertEqual(content[1]["type"], "image_url")
+        self.assertTrue(content[1]["image_url"]["url"].startswith(
+            "data:image/png;base64,"))
+        self.assertTrue(content[1]["image_url"]["url"].endswith(png))
+
+    def test_ollama_think_levels_and_switches_are_converted(self) -> None:
+        base = {"model": "m1", "messages": [{"role": "user", "content": "hi"}]}
+        custom = ollama_to_openai({**base, "think": "ultra"})
+        self.assertEqual(custom["reasoning_effort"], "ultra")
+        self.assertNotIn("chat_template_kwargs", custom)
+
+        enabled = ollama_to_openai({**base, "think": True})
+        self.assertEqual(enabled["chat_template_kwargs"], {"enable_thinking": True})
+        self.assertNotIn("reasoning_effort", enabled)
+
+        disabled = ollama_to_openai({**base, "think": False})
+        self.assertEqual(disabled["chat_template_kwargs"], {"enable_thinking": False})
+        self.assertEqual(disabled["reasoning_effort"], "none")
+
+        unset = ollama_to_openai({**base, "think": None})
+        self.assertNotIn("chat_template_kwargs", unset)
+        self.assertNotIn("reasoning_effort", unset)
+
     def test_ollama_encoder(self) -> None:
         encoder = OllamaChatEncoder("m1")
         first = encoder.add({"choices": [{"index": 0, "delta": {"content": "hi"},
@@ -150,16 +186,83 @@ class TestProfiles(unittest.TestCase):
         full = encoder.finish_frame(full=True)
         self.assertEqual(full["message"]["content"], "hi")
 
+    def test_ollama_encoder_accepts_reasoning_aliases(self) -> None:
+        for field in ("reasoning_content", "reasoning", "thinking"):
+            encoder = OllamaChatEncoder("m1")
+            frame = encoder.add({"choices": [{
+                "index": 0,
+                "delta": {field: "先思考"},
+                "finish_reason": None,
+            }]})
+            self.assertEqual(frame["message"]["thinking"], "先思考")
+            self.assertNotIn("content", frame["message"])
+
     def test_native_model_lists(self) -> None:
         openai = {"data": [{"id": "m1", "owned_by": "vllm", "max_model_len": 8192,
                             "metadata": {"name": "Model 1", "supports_tools": True}}]}
         tags = ollama_models(openai)
         self.assertEqual(tags["models"][0]["name"], "m1")
         self.assertEqual(len(tags["models"][0]["digest"]), 64)
-        lm = lmstudio_models(openai)
-        self.assertEqual(lm["models"][0]["key"], "m1")
-        self.assertEqual(lm["models"][0]["loaded_instances"][0]["config"]["context_length"],
+        self.assertEqual(tags["models"][0]["capabilities"], ["tools"])
+        lm_model = lmstudio_models(openai)["models"][0]
+        self.assertEqual(lm_model["key"], "m1")
+        self.assertEqual(lm_model["max_context_length"], 8192)
+        self.assertEqual(lm_model["capabilities"], {"trained_for_tool_use": True})
+        self.assertNotIn("capabilities", lm_model["loaded_instances"][0])
+        self.assertEqual(lm_model["loaded_instances"][0]["config"]["context_length"],
                          8192)
+
+    def test_native_capabilities_follow_upstream_metadata(self) -> None:
+        openai = {"data": [{
+            "id": "m1",
+            "max_model_len": 32768,
+            "metadata": {
+                "name": "Model 1",
+                "format": "gguf",
+                "architecture": "qwen3",
+                "supports_images": False,
+                "supports_tools": True,
+                "supports_reasoning": True,
+                "reasoning_efforts": ["off", "low", "ultra"],
+                "default_reasoning_effort": "low",
+            },
+        }]}
+        tags = ollama_models(openai)["models"][0]
+        self.assertEqual(tags["capabilities"], ["tools", "thinking"])
+
+        lm = lmstudio_models(openai)["models"][0]
+        self.assertEqual(lm["max_context_length"], 32768)
+        self.assertEqual(lm["format"], "gguf")
+        self.assertEqual(lm["architecture"], "qwen3")
+        self.assertEqual(lm["capabilities"], {
+            "vision": False,
+            "trained_for_tool_use": True,
+            "reasoning": {
+                "allowed_options": ["off", "low", "ultra"],
+                "default": "low",
+            },
+        })
+
+    def test_native_models_do_not_invent_capabilities(self) -> None:
+        openai = {"data": [{"id": "unknown", "metadata": {"name": "Unknown"}}]}
+        tags = ollama_models(openai)["models"][0]
+        self.assertNotIn("capabilities", tags)
+        lm = lmstudio_models(openai)["models"][0]
+        self.assertEqual(lm["capabilities"], {})
+        self.assertNotIn("max_context_length", lm)
+        self.assertEqual(lm["loaded_instances"][0]["config"], {})
+
+    def test_lmstudio_reasoning_false_overrides_stale_levels(self) -> None:
+        openai = {"data": [{
+            "id": "m1",
+            "metadata": {
+                "supports_reasoning": False,
+                "reasoning_efforts": ["low", "high"],
+                "default_reasoning_effort": "high",
+            },
+        }]}
+        lm = lmstudio_models(openai)["models"][0]
+        self.assertNotIn("reasoning", lm["capabilities"])
 
 
 class TestNativeEndpoints(unittest.IsolatedAsyncioTestCase):

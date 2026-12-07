@@ -15,7 +15,9 @@ from typing import Any, AsyncIterator
 from .errors import GatewayError, require
 
 _OK_CODES = (None, 0, 200, "0", "200")
-_TEXT_FIELDS = ("content", "reasoning_content", "refusal")
+# vLLM 不同版本分别使用 reasoning_content / reasoning；Ollama 风格上游可能
+# 直接使用 thinking。三者都按文本增量处理，保证流式去重和非流式聚合不丢字段。
+_TEXT_FIELDS = ("content", "reasoning_content", "reasoning", "thinking", "refusal")
 
 
 def validate_chat(body: Any) -> dict:

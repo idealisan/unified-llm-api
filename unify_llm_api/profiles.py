@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 import hashlib
 import json
 import time
@@ -93,6 +95,68 @@ def _created_at() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()) + ".000Z"
 
 
+def _image_mime(encoded: str) -> str:
+    """按图片内容识别常见 MIME；无法识别时保持通用的 JPEG。"""
+    try:
+        head = base64.b64decode(encoded[:64] + "===")
+    except (binascii.Error, ValueError):
+        return "image/jpeg"
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if head.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if head.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    if len(head) >= 12 and head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "image/webp"
+    if head.startswith(b"BM"):
+        return "image/bmp"
+    return "image/jpeg"
+
+
+def _openai_image(image: str) -> dict:
+    """Ollama 的 base64 图片 -> OpenAI ``image_url`` 内容片段。"""
+    require(isinstance(image, str) and bool(image.strip()),
+            "images 必须是 base64 图片字符串数组", 400, "invalid_request")
+    if image.startswith(("data:", "http://", "https://")):
+        url = image
+    else:
+        encoded = "".join(image.split())
+        url = f"data:{_image_mime(encoded)};base64,{encoded}"
+    return {"type": "image_url", "image_url": {"url": url}}
+
+
+def _content_with_images(content, images) -> list[dict]:
+    """把 Ollama 消息的 images 合并进 OpenAI content 数组。"""
+    require(isinstance(images, list), "images 必须是数组", 400, "invalid_request")
+    parts: list[dict] = []
+    if isinstance(content, str):
+        if content:
+            parts.append({"type": "text", "text": content})
+    elif isinstance(content, list):
+        parts.extend(content)
+    for image in images:
+        parts.append(_openai_image(image))
+    return parts
+
+
+def _apply_think(result: dict, think) -> None:
+    """Ollama think -> OpenAI/vLLM 推理参数；字符串档位原样透传。"""
+    if think is None:
+        return
+    require(isinstance(think, (bool, str)),
+            "think 必须是布尔值、字符串或 null", 400, "invalid_request")
+    if isinstance(think, str):
+        require(bool(think), "think 字符串不能为空", 400, "invalid_request")
+        result["reasoning_effort"] = think
+        return
+    # 布尔值没有对应的通用 effort 名称：直接传给支持 enable_thinking 的
+    # chat template；关闭时同时使用 OpenAI/vLLM 的标准 none 档位。
+    result["chat_template_kwargs"] = {"enable_thinking": think}
+    if not think:
+        result["reasoning_effort"] = "none"
+
+
 def ollama_to_openai(body: dict) -> dict:
     """Ollama ``POST /api/chat`` 请求体 -> OpenAI Chat Completions 请求体。"""
     require(isinstance(body, dict), "请求体必须是 JSON 对象", 400, "invalid_json")
@@ -113,6 +177,11 @@ def ollama_to_openai(body: dict) -> dict:
             content = None if role == "assistant" else ""
         require(isinstance(content, (str, list)), "消息 content 必须是字符串或数组",
                 400, "invalid_request")
+        if "images" in msg:
+            require(isinstance(msg["images"], list),
+                    "images 必须是数组", 400, "invalid_request")
+            if msg["images"]:
+                content = _content_with_images(content, msg["images"])
         item: dict = {"role": role, "content": content}
         if role == "tool" and msg.get("tool_call_id"):
             item["tool_call_id"] = msg["tool_call_id"]
@@ -151,6 +220,8 @@ def ollama_to_openai(body: dict) -> dict:
             if source in options:
                 result[target] = options[source]
 
+    _apply_think(result, body.get("think"))
+
     if "tools" in body:
         result["tools"] = body["tools"]
     return result
@@ -185,7 +256,8 @@ class OllamaChatEncoder:
 
         message: dict = {}
         content = delta.get("content") or ""
-        thinking = delta.get("reasoning_content") or ""
+        thinking = (delta.get("reasoning_content") or delta.get("reasoning")
+                    or delta.get("thinking") or "")
         if content:
             self.content += content
             message["content"] = content
@@ -242,12 +314,65 @@ class OllamaChatEncoder:
 # 原生模型列表转换
 # ---------------------------------------------------------------------------
 
+def _metadata_bool(metadata: dict, key: str) -> bool | None:
+    value = metadata.get(key)
+    return value if type(value) is bool else None
+
+
+def _ollama_capabilities(metadata: dict) -> list[str]:
+    """从上游声明的能力生成 Ollama capabilities；缺失能力不补默认值。"""
+    result: list[str] = []
+    raw = metadata.get("capabilities")
+    if isinstance(raw, list):
+        for value in raw:
+            if isinstance(value, str) and value and value not in result:
+                result.append(value)
+    for key, capability in (
+        ("supports_tools", "tools"),
+        ("supports_images", "vision"),
+        ("supports_audio", "audio"),
+        ("supports_reasoning", "thinking"),
+    ):
+        declared = _metadata_bool(metadata, key)
+        if declared is True and capability not in result:
+            result.append(capability)
+        elif declared is False and capability in result:
+            result.remove(capability)
+    return result
+
+
+def _lmstudio_capabilities(metadata: dict) -> dict:
+    """从统一 metadata 生成 LM Studio 顶层 capabilities。"""
+    result: dict = {}
+    for key, target in (
+        ("supports_images", "vision"),
+        ("supports_tools", "trained_for_tool_use"),
+    ):
+        declared = _metadata_bool(metadata, key)
+        if declared is not None:
+            result[target] = declared
+
+    reasoning: dict = {}
+    # 上游明确声明不支持时，即使残留档位字段也不能反推成支持。
+    if _metadata_bool(metadata, "supports_reasoning") is not False:
+        efforts = metadata.get("reasoning_efforts")
+        if isinstance(efforts, list) and efforts:
+            reasoning["allowed_options"] = efforts
+        default = metadata.get("default_reasoning_effort")
+        if isinstance(default, (str, bool)) and default != "":
+            reasoning["default"] = default
+    if reasoning:
+        result["reasoning"] = reasoning
+    return result
+
+
 def ollama_models(openai_models: dict) -> dict:
     """OpenAI 模型列表 -> Ollama ``GET /api/tags`` 响应。"""
     models = []
     for item in (openai_models or {}).get("data") or []:
         name = item["id"]
-        models.append({
+        metadata = item.get("metadata") or {}
+        model = {
             "name": name,
             "model": name,
             "modified_at": "1970-01-01T00:00:00Z",
@@ -260,7 +385,11 @@ def ollama_models(openai_models: dict) -> dict:
                 "parameter_size": "",
                 "quantization_level": "unknown",
             },
-        })
+        }
+        capabilities = _ollama_capabilities(metadata)
+        if capabilities:
+            model["capabilities"] = capabilities
+        models.append(model)
     return {"models": models}
 
 
@@ -269,25 +398,31 @@ def lmstudio_models(openai_models: dict) -> dict:
     models = []
     for item in (openai_models or {}).get("data") or []:
         meta = item.get("metadata") or {}
-        context = item.get("max_model_len") or 0
-        models.append({
+        context = item.get("max_model_len")
+        model = {
             "type": "llm",
             "publisher": "unify-llm-api",
             "key": item["id"],
             "display_name": meta.get("name") or item["id"],
-            "architecture": None,
-            "quantization": None,
+            "architecture": meta.get("architecture")
+                if isinstance(meta.get("architecture"), str) else None,
+            "format": meta.get("format") if isinstance(meta.get("format"), str) else None,
+            "quantization": meta.get("quantization")
+                if isinstance(meta.get("quantization"), (str, dict)) else None,
             "size_bytes": 0,
             "params_string": None,
             "loaded_instances": [{
                 "id": item["id"],
-                "config": {"context_length": context, "max_context_length": context},
-                "format": None,
-                "capabilities": {
-                    "vision": bool(meta.get("supports_images")),
-                    "trained_for_tool_use": bool(meta.get("supports_tools")),
-                },
+                "config": {},
             }],
+            "capabilities": _lmstudio_capabilities(meta),
             "description": None,
-        })
+        }
+        if type(context) is int and context > 0:
+            model["max_context_length"] = context
+            model["loaded_instances"][0]["config"] = {
+                "context_length": context,
+                "max_context_length": context,
+            }
+        models.append(model)
     return {"models": models}

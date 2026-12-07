@@ -16,14 +16,22 @@ from unify_llm_api.server import create_app
 from unify_llm_api.upstream import Upstream
 
 
+received_chat_bodies: list[dict] = []
+
+
 async def upstream_chat(req: web.Request) -> web.StreamResponse:
     assert req.headers.get("X-Custom-Auth") == "secret"  # 自定义 header 被透传
     body = await req.json()
+    received_chat_bodies.append(body)
     if body.get("model") == "fail":
         return web.json_response({"error": {"message": "upstream rejected"}}, status=500)
     assert body["stream"] is True  # 上游始终收到流式请求
     resp = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
     await resp.prepare(req)
+    if body.get("reasoning_effort"):
+        chunk = {"choices": [{"index": 0, "delta": {
+            "reasoning_content": "想"}, "finish_reason": None}]}
+        await resp.write(("data: " + json.dumps(chunk) + "\n\n").encode())
     for text in ("hel", "lo"):
         chunk = {"choices": [{"index": 0, "delta": {"content": text}, "finish_reason": None}]}
         await resp.write(("data: " + json.dumps(chunk) + "\n\n").encode())
@@ -45,6 +53,7 @@ async def upstream_models(_req: web.Request) -> web.Response:
 
 class TestGateway(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
+        received_chat_bodies.clear()
         upstream = web.Application()
         upstream.router.add_post("/v2/chat/completions", upstream_chat)
         upstream.router.add_get("/v3/config", upstream_models)
@@ -80,6 +89,50 @@ class TestGateway(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(data["object"], "chat.completion")
         self.assertEqual(data["choices"][0]["message"]["content"], "hello")
         self.assertEqual(data["choices"][0]["finish_reason"], "stop")
+
+    async def test_multimodal_and_reasoning_request_passthrough(self) -> None:
+        content = [
+            {"type": "text", "text": "描述图片"},
+            {"type": "image_url", "image_url": {
+                "url": "data:image/png;base64,aW1hZ2U=",
+            }},
+        ]
+        resp = await self.gateway.post("/v1/chat/completions", json={
+            "model": "m1",
+            "messages": [{"role": "user", "content": content}],
+            "reasoning_effort": "high",
+            "thinking": {"type": "enabled", "budget_tokens": 1024},
+            "chat_template_kwargs": {"enable_thinking": True},
+        })
+        self.assertEqual(resp.status, 200)
+        data = await resp.json()
+        self.assertEqual(data["choices"][0]["message"]["content"], "hello")
+        self.assertEqual(data["choices"][0]["message"]["reasoning_content"], "想")
+
+        upstream = received_chat_bodies[-1]
+        self.assertEqual(upstream["messages"][0]["content"], content)
+        self.assertEqual(upstream["reasoning_effort"], "high")
+        self.assertEqual(upstream["thinking"],
+                         {"type": "enabled", "budget_tokens": 1024})
+        self.assertEqual(upstream["chat_template_kwargs"],
+                         {"enable_thinking": True})
+
+    async def test_streaming_reasoning_is_preserved(self) -> None:
+        resp = await self.gateway.post("/v1/chat/completions", json={
+            "model": "m1",
+            "messages": [{"role": "user", "content": "hi"}],
+            "reasoning_effort": "high",
+            "stream": True,
+        })
+        self.assertEqual(resp.status, 200)
+        body = await resp.text()
+        chunks = [json.loads(line[6:]) for line in body.splitlines()
+                  if line.startswith("data: ") and line[6:] != "[DONE]"]
+        reasoning = "".join(
+            chunk["choices"][0]["delta"].get("reasoning_content", "")
+            for chunk in chunks if chunk.get("choices")
+        )
+        self.assertEqual(reasoning, "想")
 
     async def test_streaming_chat(self) -> None:
         resp = await self.gateway.post("/v1/chat/completions", json={

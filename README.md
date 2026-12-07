@@ -28,7 +28,7 @@
 内置适配器：
 
 - `tencent_cnb`：腾讯云原生构建（CNB）AI IDE API。
-- `vllm`：vLLM OpenAI 兼容 API。vLLM 自身已提供 OpenAI 兼容端点，网关复用默认请求/响应/用量转换；仅需在配置里填上游 `base_url`（如 `http://localhost:8000/v1`）与鉴权 header 即可，无需额外转换逻辑。
+- `vllm`：vLLM OpenAI 兼容 API。vLLM 自身已提供 OpenAI 兼容端点，网关复用默认请求/响应/用量转换；模型卡只按上游 `/v1/models` 实际返回的 `max_model_len`、模态、工具/图片能力、推理档位与额外 metadata 转换，不按模型名猜测，上游未声明的能力不补 `false` 或空档位。
 - `workbuddy`：腾讯 WorkBuddy / CodeBuddy 官方 API。除 IDE 风格 header 外，还会按 `base_url` 动态生成 `X-Domain`（用户配置中的同名 header 优先）。国际站可把 `base_url` 改为 `https://www.workbuddy.ai` 并覆盖相应 IDE header。
 
 `tencent_cnb`、`vllm` 和通用模式只做格式转换：token 由用户自行放进本地配置的 `Authorization` header。`workbuddy` 额外内置了一套官方账号授权（见下）。
@@ -48,7 +48,7 @@
 - `mimic` 只影响默认端口、模型卡 owner 与健康检查信息；上游地址、鉴权、消息转换仍由 `provider` 适配器决定。
 - 默认端口只在没有显式指定 `port` 时生效；已有配置行里写死的端口不会被自动改写。在 Web UI 切换「模仿的服务」会自动把端口填成对应默认值。
 
-Ollama 原生端点按官方协议返回：`/api/tags` 给出 `models` 列表，`/api/chat` 支持流式 NDJSON 与非流式 JSON（含 `thinking`、`tool_calls`、`done` / `done_reason`、token 统计）。LM Studio 的 `/api/v1/models` 按官方 `models[]` 结构返回模型能力与上下文信息。
+Ollama 原生端点按官方协议返回：`/api/tags` 给出 `models` 列表，并按上游声明附带 `capabilities`；`/api/chat` 支持流式 NDJSON 与非流式 JSON（含 `thinking`、`tool_calls`、`done` / `done_reason`、token 统计），请求中的 `messages[].images` 会转为 OpenAI 图片内容片段，`think` 的布尔开关或模型自定义级别会分别转换/透传。LM Studio 的 `/api/v1/models` 按官方 `models[]` 结构返回顶层 `max_context_length`、`format` 与 `capabilities`（含 `vision`、`trained_for_tool_use`、`reasoning.allowed_options/default`）。
 
 ## WorkBuddy 账号授权
 
@@ -81,11 +81,12 @@ Ollama 原生端点按官方协议返回：`/api/tags` 给出 `models` 列表，
 ### 消息格式转换
 
 - 合并 `system` / `developer` 消息为上游要求的单条 `system` 指令。
+- 保留普通消息的 `content` 数组（含 `image_url` 等多模态片段）以及 `reasoning_effort`、`thinking`、`chat_template_kwargs`、`tools` 等扩展参数。
 - 规范 `tool_choice`（命名工具 → `required` 并过滤工具列表）。
 - 把 `response_format` 的 JSON 要求转换为 system 指令。
 - 流式响应：把上游 SSE 数据块规整为 OpenAI `chat.completion.chunk`，并补发 `[DONE]`。
 - 非流式响应：把上游流式数据块聚合为单个 `chat.completion`。
-- 支持 `reasoning_content`、`tool_calls`、`usage`、SSE 快照去重等细节。
+- 支持 `reasoning_content`、`reasoning`、`thinking`、`tool_calls`、`usage`、SSE 快照去重等细节；Ollama 原生响应会统一映射为 `message.thinking`。
 
 ### 模型列表转换
 
@@ -93,7 +94,8 @@ Ollama 原生端点按官方协议返回：`/api/tags` 给出 `models` 列表，
 
 - 按 `agents` / `availableModels` 过滤可见模型，排除图片/视频等非对话模型；
 - 转换为 OpenAI `GET /v1/models` 的 `{"object": "list", "data": [...]}` 格式；
-- 在 `metadata` 中保留 token 上限、推理强度、工具/图片能力等信息；
+- 在 `metadata` 中保留 token 上限、推理强度、工具/图片能力等信息；能力只从上游显式声明的 `supports_*`、`capabilities`、`input_modalities`、`supported_parameters`、嵌套 metadata、`reasoning` / `thinking` 等字段提取，显式 `false` 如实保留，缺失信息不伪造；
+- vLLM 标准 `/v1/models` 可能只返回模型基础字段；上游未返回图片、工具或推理声明时，网关不会根据模型名推断，客户端自然也拿不到这些能力声明；
 - 上游若提供 `price` / `cost` / `rate` / `factor` 等费率字段，会收集到 `metadata.pricing`，并**拼接到 `metadata.name` 末尾**（如 `模型名 - x0.15`，不带字段名和等号），方便客户端把费率显示给用户；`id` 始终保持不变，不影响按 ID 发起对话。
 
 ### 用量统计
@@ -301,8 +303,8 @@ curl http://127.0.0.1:1234/v1/chat/completions -H "Content-Type: application/jso
 ```
 
 - 网关不要求客户端鉴权，因此不要配置 `apiKey`。
-- OpenCode 的 vLLM 自动发现只声明文本输入输出，不声明工具/视觉能力；如需工具调用，按 OpenCode 文档改用「兼容服务器」方式手动声明模型能力。
-- 上游返回的推理内容位于 `reasoning_content`，建议按上面设置 `reasoningField`。
+- OpenCode 的 vLLM 自动发现只读取 `id`、`owned_by`、`max_model_len` 并按文本输入输出注册模型，**不会消费网关模型卡里的图片、工具或推理 metadata**。如需这些能力，按 OpenCode 文档改用「兼容服务器」方式手动声明，这不是网关继续补字段就能让自动发现生效的。
+- 上游返回的推理内容可能位于 `reasoning_content` 或 `reasoning`，网关会分别保留；示例按 `reasoning_content` 设置 `reasoningField`，上游使用另一字段时相应调整。
 
 ## 项目结构
 
@@ -318,6 +320,7 @@ unify-llm-api/
 │   ├── errors.py            # 错误类型
 │   ├── upstream.py          # 上游请求转发
 │   ├── protocol.py          # 消息格式与流式协议转换
+│   ├── capabilities.py      # 上游图片/工具/多模态/推理能力提取
 │   ├── catalog.py           # 模型列表转换
 │   ├── server.py            # HTTP 路由
 │   ├── admin.py             # Web 管理界面与配置 API
@@ -328,6 +331,7 @@ unify-llm-api/
 │   └── providers/           # 提供商适配器
 │       ├── base.py          # ProviderAdapter 抽象基类（含默认 usage 解析钩子）
 │       ├── tencent_cnb.py   # 腾讯云原生构建 CNB 适配器
+│       ├── vllm.py          # vLLM OpenAI 兼容适配器
 │       ├── workbuddy.py     # 腾讯 WorkBuddy 官方适配器
 │       └── __init__.py      # 适配器注册表
 └── tests/
@@ -369,6 +373,7 @@ python -m unittest discover -s tests -v
 - [x] WorkBuddy 官方 API 适配器（含动态 X-Domain）
 - [x] WorkBuddy 官方账号授权与令牌刷新（数据存于配置行 JSON）
 - [x] 多服务模仿画像：vLLM / Ollama / LM Studio（端口、模型卡、原生端点）
+- [x] 多模态与推理能力透传：按上游声明转换图片/工具/reasoning 档位，Ollama 图片与 think、响应 thinking 互转
 - [x] Provider 级上下文窗口上限（模型卡 max_model_len / max_input_tokens clamp）
 - [x] Token 用量统计：项目 / provider / model × 总体 / 本地自然日 / 本地自然月（抽象层解析钩子，管理页可查）
 - [ ] OpenAI Responses API 适配

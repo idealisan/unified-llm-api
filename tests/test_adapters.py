@@ -60,8 +60,52 @@ class TestAdapters(unittest.TestCase):
             self.assertEqual(m["root"], m["id"])
             self.assertIsNone(m["max_model_len"])
             self.assertEqual(m["metadata"]["name"], m["id"])
-            self.assertEqual(m["metadata"]["supports_tools"], False)
-            self.assertEqual(m["metadata"]["supports_images"], False)
+            # 上游未声明能力时不补 false，避免把未知能力伪造成纯文本。
+            self.assertNotIn("supports_tools", m["metadata"])
+            self.assertNotIn("supports_images", m["metadata"])
+            self.assertNotIn("supports_reasoning", m["metadata"])
+
+    def test_vllm_declared_capabilities_are_converted(self):
+        adapter = get_adapter("vllm")
+        product = {
+            "object": "list",
+            "data": [{
+                "id": "Qwen/Qwen2.5-VL-7B-Instruct",
+                "object": "model",
+                "created": 1,
+                "owned_by": "vllm",
+                "max_model_len": 32768,
+                "input_modalities": ["text", "image"],
+                "supports_tools": True,
+                "reasoning": {
+                    "allowed_options": ["low", "high"],
+                    "default": "high",
+                },
+                "custom_upstream_field": {"keep": True},
+            }],
+        }
+        model = adapter.to_openai_models(product)["data"][0]
+        metadata = model["metadata"]
+        self.assertEqual(model["max_model_len"], 32768)
+        self.assertTrue(metadata["supports_images"])
+        self.assertTrue(metadata["supports_tools"])
+        self.assertTrue(metadata["supports_reasoning"])
+        self.assertEqual(metadata["input_modalities"], ["text", "image"])
+        self.assertEqual(metadata["reasoning_efforts"], ["low", "high"])
+        self.assertEqual(metadata["default_reasoning_effort"], "high")
+        self.assertEqual(metadata["custom_upstream_field"], {"keep": True})
+
+    def test_vllm_explicit_false_capabilities_are_preserved(self):
+        adapter = get_adapter("vllm")
+        model = adapter.to_openai_models({"data": [{
+            "id": "text-only",
+            "supports_images": False,
+            "supports_tools": False,
+            "supports_reasoning": False,
+        }]})["data"][0]
+        self.assertIs(model["metadata"]["supports_images"], False)
+        self.assertIs(model["metadata"]["supports_tools"], False)
+        self.assertIs(model["metadata"]["supports_reasoning"], False)
 
     def test_workbuddy_adapter(self):
         adapter = get_adapter("workbuddy")

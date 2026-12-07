@@ -5,10 +5,10 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from .capabilities import model_metadata
 from .errors import require
 
 _EXCLUDED_TAGS = {"text-to-image", "text-to-video", "image-to-video"}
-_ALLOWED_EFFORTS = {"minimal", "low", "medium", "high", "xhigh", "max"}
 # 上游模型里与价格/费率相关的字段（大小写不敏感，按子串匹配）。
 _PRICE_MARKERS = ("price", "cost", "rate", "factor", "charge", "credit", "billing")
 # vLLM 客户端（如 OpenCode）的模型发现只收录 owner 为 vllm 的模型卡。
@@ -33,14 +33,6 @@ def _pricing_suffix(pricing: dict) -> str:
             value = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
         parts.append(str(value))
     return " - ".join(parts)
-
-
-def _efforts(reasoning: dict) -> list[str]:
-    """兼容 supportedEfforts 数组与单一 effort 字段两种写法。"""
-    raw = reasoning.get("supportedEfforts") or []
-    if not raw and reasoning.get("effort"):
-        raw = [reasoning["effort"]]
-    return [e for e in raw if e in _ALLOWED_EFFORTS]
 
 
 def unwrap_product(body: dict) -> dict:
@@ -89,23 +81,15 @@ def visible(product: dict) -> list[dict]:
 
 def to_openai_model(model: dict) -> dict:
     """单个模型 -> OpenAI Model 对象。"""
-    reasoning = model.get("reasoning") or {}
-    context = model.get("contextWindow") or {}
-    name = model.get("name", model["id"])
+    metadata = model_metadata(model)
+    if isinstance(model.get("format"), str):
+        metadata.setdefault("format", model["format"])
+    name = model.get("name") or metadata.get("name") or model["id"]
     pricing = _pricing(model)
     if pricing:
         # 费率跟在名称后面，模型 ID 不变，避免客户端按 ID 请求时受影响。
         name = f"{name} - {_pricing_suffix(pricing)}"
-    metadata = {
-        "name": name,
-        "max_input_tokens": model.get("maxInputTokens"),
-        "max_output_tokens": model.get("maxOutputTokens"),
-        "reasoning_efforts": _efforts(reasoning),
-        "default_reasoning_effort": reasoning.get("defaultEffort") or reasoning.get("effort"),
-        "supports_tools": bool(model.get("supportsToolCall")),
-        "supports_images": bool(model.get("supportsImages")),
-        "context_lengths": context.get("supportedLengths", []),
-    }
+    metadata["name"] = name
     if pricing:
         metadata["pricing"] = pricing
     return {
@@ -115,7 +99,7 @@ def to_openai_model(model: dict) -> dict:
         "owned_by": VLLM_OWNER,
         "root": model["id"],
         "parent": None,
-        "max_model_len": model.get("maxInputTokens"),
+        "max_model_len": metadata.get("max_model_len"),
         "metadata": metadata,
     }
 
