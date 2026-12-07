@@ -90,6 +90,11 @@ PAGE = r"""<!DOCTYPE html>
     </div>
 
     <div class="card">
+      <label>模仿接口状态</label>
+      <div id="mimic-status" class="hint">载入中…</div>
+    </div>
+
+    <div class="card">
       <label>已保存的配置（SQLite 列表）</label>
       <div id="saved-list" class="hint">载入中…</div>
     </div>
@@ -503,6 +508,21 @@ async function load() {
     activeId = d.active_id;
     activeConfig = d;
     renderSaved(d.saved || []);
+    const ms = d.mimic_status || {};
+    const statusEl = $('mimic-status');
+    if (ms.listening === true) {
+      statusEl.textContent = '已监听 http://' + ms.host + ':' + ms.port +
+        '（mimic=' + (d.mimic || 'vllm') + '）';
+      statusEl.style.color = 'var(--ok)';
+    } else if (ms.listening === false) {
+      statusEl.textContent = '未监听 http://' + ms.host + ':' + ms.port +
+        '：' + (ms.error || '未知原因') + '；管理界面不受影响';
+      statusEl.style.color = 'var(--err)';
+    } else {
+      statusEl.textContent = '状态未知（mimic=' + (d.mimic || 'vllm') +
+        '，端口 ' + ms.port + '）';
+      statusEl.style.color = '';
+    }
     msg('数据库: ' + d.config_path, '');
   } catch (e) { msg('读取配置失败: ' + e, 'err'); }
 }
@@ -776,6 +796,12 @@ def register_admin(app: web.Application, gateway) -> None:
         data["config_path"] = str(gateway.store.path) if gateway.store else "config.json"
         data["active_id"] = gateway.active_id
         data["saved"] = _saved_list(gateway)
+        data["mimic_status"] = {
+            "host": gateway.config.host,
+            "port": gateway.config.port,
+            "listening": gateway.mimic_listening,
+            "error": gateway.mimic_error,
+        }
         return _json(data)
 
     async def get_usage(_req: web.Request) -> web.Response:

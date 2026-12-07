@@ -50,6 +50,7 @@ async def _start_sites(config, db_path: str | None, admin_port: int):
             runners.append(runner)
             admin_site = web.TCPSite(runner, config.host, config.port)
             await admin_site.start()
+            gateway.mimic_listening = True
             logger.info("网关与管理界面已启动: http://%s:%s/ui/",
                         config.host, config.port)
             return gateway, runners, admin_site, admin_site
@@ -70,11 +71,14 @@ async def _start_sites(config, db_path: str | None, admin_port: int):
             mimic_site = web.TCPSite(mimic_runner, config.host, config.port)
             await mimic_site.start()
         except OSError as exc:
+            gateway.mimic_listening = False
+            gateway.mimic_error = str(exc)
             logger.error(
                 "模仿端口 %s:%s 绑定失败: %s；管理界面仍可用: http://%s:%s/ui/",
                 config.host, config.port, exc, config.host, admin_port,
             )
             return gateway, runners, admin_site, None
+        gateway.mimic_listening = True
         logger.info("网关已启动: http://%s:%s (mimic=%s)",
                     config.host, config.port, config.mimic)
         return gateway, runners, admin_site, mimic_site

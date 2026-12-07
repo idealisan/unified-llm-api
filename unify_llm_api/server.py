@@ -55,6 +55,9 @@ class Gateway:
         self.usage = UsageTracker(store.path if store is not None else None)
         # 管理页针对任意 workbuddy 配置行授权时使用的实例缓存（含未完成的登录）。
         self.auth_by_row: dict[int, WorkBuddyAuth] = {}
+        # 模仿端口实际监听状态，供管理界面展示；None 表示尚未启动或未知。
+        self.mimic_listening: bool | None = None
+        self.mimic_error: str | None = None
 
     def _make_auth(self, config: Config) -> WorkBuddyAuth | None:
         if config.provider != "workbuddy" or self.store is None or self.active_id is None:

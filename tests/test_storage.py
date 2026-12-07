@@ -6,6 +6,7 @@ import json
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 
 from unify_llm_api.storage import ConfigStore, ensure_store
@@ -17,7 +18,8 @@ class TestStorage(unittest.TestCase):
             path = Path(directory) / "providers.db"
             store = ConfigStore(path)
             store.initialize()
-            with sqlite3.connect(path) as conn:
+            # sqlite3 连接的 with 只提交事务，不会关闭连接；Windows 上必须显式关闭。
+            with closing(sqlite3.connect(path)) as conn:
                 columns = [row[1] for row in conn.execute("PRAGMA table_info(configs)")]
             self.assertEqual(columns, ["id", "data"])
 

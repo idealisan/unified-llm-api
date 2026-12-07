@@ -417,10 +417,17 @@ class TestAdminPortSplit(unittest.IsolatedAsyncioTestCase):
             config, self.db_path, admin_port)
         self.assertIsNotNone(admin_site)
         self.assertIsNone(mimic_site)
+        self.assertFalse(self.gateway.mimic_listening)
+        self.assertTrue(self.gateway.mimic_error)
         async with ClientSession() as session:
             async with session.get(f"http://127.0.0.1:{admin_port}/ui/") as resp:
                 self.assertEqual(resp.status, 200)
                 self.assertIn("unify-llm-api", await resp.text())
+            async with session.get(
+                    f"http://127.0.0.1:{admin_port}/api/config") as resp:
+                data = await resp.json()
+                self.assertFalse(data["mimic_status"]["listening"])
+                self.assertEqual(data["mimic_status"]["port"], mimic_port)
 
     async def test_admin_root_redirects_to_ui(self) -> None:
         gateway = create_gateway(Config(base_url="https://example.com"),
