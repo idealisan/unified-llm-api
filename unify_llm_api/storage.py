@@ -98,6 +98,36 @@ class ConfigStore:
             cursor = conn.execute("DELETE FROM configs WHERE id=?", (row_id,))
             require(cursor.rowcount == 1, "配置行不存在", 404, "config_not_found")
 
+    def get_model_configs(self, row_id: int) -> dict:
+        """返回指定配置行里已显式配置的模型覆盖：{model_id: {vision, tools, ...}}。"""
+        row = next((item for item in self.all() if item["id"] == row_id), None)
+        if row is None:
+            return {}
+        models = row["config"].get("models")
+        return models if isinstance(models, dict) else {}
+
+    def set_model_config(self, row_id: int, model_id: str, overrides: dict) -> None:
+        """设置或更新指定模型的能力覆盖；模型 ID 在同一配置行内不可重复。"""
+        require(isinstance(overrides, dict), "模型覆盖必须是 JSON 对象", 400, "invalid_config")
+        row = next((item for item in self.all() if item["id"] == row_id), None)
+        require(row is not None, "配置行不存在", 404, "config_not_found")
+        data = dict(row["config"])
+        models = dict(data.get("models") or {})
+        models[model_id] = overrides
+        data["models"] = models
+        self.upsert(data, row_id)
+
+    def remove_model_config(self, row_id: int, model_id: str) -> None:
+        """删除指定模型的能力覆盖；模型不存在时不报错。"""
+        row = next((item for item in self.all() if item["id"] == row_id), None)
+        require(row is not None, "配置行不存在", 404, "config_not_found")
+        data = dict(row["config"])
+        models = dict(data.get("models") or {})
+        if model_id in models:
+            del models[model_id]
+            data["models"] = models
+            self.upsert(data, row_id)
+
     def migrate_from_file(self, path: str | Path) -> bool:
         """库为空时把旧 config.json 导入为第一条激活配置。"""
         source = Path(path)

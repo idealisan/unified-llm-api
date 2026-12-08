@@ -137,10 +137,61 @@ class Gateway:
             "capabilities": {"chat_completions": True, "models": True, "streaming": True},
         }))
 
+    def _local_model_overrides(self) -> dict[str, dict]:
+        """返回当前激活配置行里已显式配置的模型覆盖：{model_id: {vision, tools, ...}}。"""
+        if self.store is None:
+            return {}
+        active = self.store.active()
+        if active is None:
+            return {}
+        return self.store.get_model_configs(active["id"])
+
     async def _products(self) -> dict:
-        """拉取上游模型配置并按当前画像生成 OpenAI 模型列表。"""
-        product = await self.upstream.get_json(self.config.models_path)
+        """拉取上游模型配置并按当前画像生成 OpenAI 模型列表。
+
+        只输出与本地显式配置取交集后的模型；上游不可达时返回空列表。
+        用户显式覆盖的能力优先于上游声明，不按模型名猜测、不补默认能力。
+        """
+        try:
+            product = await self.upstream.get_json(self.config.models_path)
+        except Exception as exc:
+            logger.warning("上游模型列表不可达，返回空列表", exc_info=True)
+            return {"object": "list", "data": []}
+
         models = self.adapter.to_openai_models(product)
+        local_overrides = self._local_model_overrides()
+        if local_overrides:
+            kept = []
+            for model in models.get("data") or []:
+                model_id = model.get("id")
+                if not isinstance(model_id, str) or model_id not in local_overrides:
+                    continue
+                merged = dict(model)
+                metadata = dict(merged.get("metadata") or {})
+                overrides = local_overrides[model_id]
+                if isinstance(overrides, dict):
+                    # 把用户友好的覆盖字段转成上游声明风格，供 profiles 统一读取。
+                    # vision -> supports_images，tools -> supports_tools，以此类推。
+                    for user_key, meta_key in (
+                        ("vision", "supports_images"),
+                        ("tools", "supports_tools"),
+                        ("audio", "supports_audio"),
+                        ("video", "supports_video"),
+                        ("reasoning", "supports_reasoning"),
+                    ):
+                        value = overrides.get(user_key)
+                        if value is True:
+                            metadata[meta_key] = True
+                        elif value is False:
+                            metadata[meta_key] = False
+                    ctx = overrides.get("context_length")
+                    if isinstance(ctx, int) and ctx > 0:
+                        metadata["max_model_len"] = ctx
+                        merged["max_model_len"] = ctx
+                merged["metadata"] = metadata
+                kept.append(merged)
+            models["data"] = kept
+
         clamp_context(models, self.config.max_context_tokens)
         return self.profile.apply_models(models)
 

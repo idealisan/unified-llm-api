@@ -1110,6 +1110,55 @@ def register_admin(app: web.Application, gateway) -> None:
                 "restart_required": _restart_required(gateway, gateway.config, old),
             })
 
+    async def get_models(req: web.Request) -> web.Response:
+        """获取指定配置行的模型能力覆盖列表。"""
+        require(gateway.store is not None, "未启用数据库存储", 500, "store_unavailable")
+        try:
+            row_id = int(req.match_info["id"])
+        except ValueError as exc:
+            raise GatewayError(400, "配置 id 无效", "invalid_id") from exc
+        row = _provider_row(gateway, row_id)
+        models = gateway.store.get_model_configs(row_id)
+        return _json({"ok": True, "models": models, "id": row_id})
+
+    async def set_model(req: web.Request) -> web.Response:
+        """设置或更新指定模型的能力覆盖。"""
+        require(gateway.store is not None, "未启用数据库存储", 500, "store_unavailable")
+        try:
+            row_id = int(req.match_info["id"])
+        except ValueError as exc:
+            raise GatewayError(400, "配置 id 无效", "invalid_id") from exc
+        try:
+            body = await req.json()
+        except (ValueError, UnicodeError) as exc:
+            raise GatewayError(400, "请求体不是合法 JSON", "invalid_json") from exc
+        model_id = body.get("model_id")
+        overrides = body.get("overrides")
+        if not isinstance(model_id, str) or not model_id:
+            raise GatewayError(400, "model_id 必须是非空字符串", "invalid_model_id")
+        if not isinstance(overrides, dict):
+            raise GatewayError(400, "overrides 必须是 JSON 对象", "invalid_overrides")
+        async with gateway.config_lock:
+            row = _provider_row(gateway, row_id)
+            gateway.store.set_model_config(row_id, model_id, overrides)
+        logger.info("设置模型覆盖 row_id=%s model_id=%s overrides=%s",
+                    row_id, model_id, overrides)
+        return _json({"ok": True, "model_id": model_id, "overrides": overrides})
+
+    async def delete_model(req: web.Request) -> web.Response:
+        """删除指定模型的能力覆盖。"""
+        require(gateway.store is not None, "未启用数据库存储", 500, "store_unavailable")
+        try:
+            row_id = int(req.match_info["id"])
+        except ValueError as exc:
+            raise GatewayError(400, "配置 id 无效", "invalid_id") from exc
+        model_id = req.match_info["model_id"]
+        async with gateway.config_lock:
+            row = _provider_row(gateway, row_id)
+            gateway.store.remove_model_config(row_id, model_id)
+        logger.info("删除模型覆盖 row_id=%s model_id=%s", row_id, model_id)
+        return _json({"ok": True, "model_id": model_id})
+
     def workbuddy_auth(req: web.Request):
         """按请求的 row_id 取授权实例；未指定时回退到当前激活行。"""
         raw = req.query.get("row_id") or req.headers.get("X-Provider-Row")
@@ -1165,6 +1214,9 @@ def register_admin(app: web.Application, gateway) -> None:
     app.router.add_post("/api/providers/{id}", update_provider)
     app.router.add_post("/api/providers/{id}/activate", activate_provider)
     app.router.add_delete("/api/providers/{id}", delete_provider)
+    app.router.add_get("/api/providers/{id}/models", get_models)
+    app.router.add_post("/api/providers/{id}/models", set_model)
+    app.router.add_delete("/api/providers/{id}/models/{model_id}", delete_model)
     app.router.add_get("/api/workbuddy/accounts", wb_accounts)
     app.router.add_post("/api/workbuddy/login", wb_login)
     app.router.add_get("/api/workbuddy/login/{id}", wb_poll)
